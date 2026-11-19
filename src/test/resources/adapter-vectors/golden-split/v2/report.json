@@ -3,7 +3,6 @@
   "failures" : [ ],
   "job" : "adapt-allconcepts-csvloader",
   "input" : {
-    "versionId" : "local-234-1795056670074",
     "md5" : "d986b3633b094bdab0df39891b32445d",
     "rowCount" : 2
   },

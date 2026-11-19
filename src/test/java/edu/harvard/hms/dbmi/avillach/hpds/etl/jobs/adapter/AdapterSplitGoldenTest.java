@@ -93,7 +93,8 @@ class AdapterSplitGoldenTest {
     private static ObjectNode withoutRunValues(JsonNode doc) {
         ObjectNode n = (ObjectNode) doc.deepCopy();
         n.remove(List.of("runId", "generatedAt", "output"));
-        ((ObjectNode) n.get("input")).remove("uri");
+        // a local file's version id is a fingerprint of its size and modification time, which differs on every checkout; the md5 pins the content
+        ((ObjectNode) n.get("input")).remove(List.of("uri", "versionId"));
         return n;
     }
 

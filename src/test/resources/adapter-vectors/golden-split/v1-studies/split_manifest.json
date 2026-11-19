@@ -1,7 +1,6 @@
 {
   "job" : "adapt-allconcepts-csvloader",
   "input" : {
-    "versionId" : "local-472-1795056670072",
     "md5" : "becfa442dbf72a66ebc9ac0c890da432",
     "rowCount" : 4
   },
