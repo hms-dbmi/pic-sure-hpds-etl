@@ -116,6 +116,17 @@ final class PatientConsentIndex {
         return patientsOfPartition[partition];
     }
 
+    /** The number of patients holding at least one partition below {@code limit} (partitions are numbered from 0). */
+    long patientsHoldingBelow(int limit) {
+        long n = 0;
+        for (int[] partitions : held.values()) {
+            if (partitions[0] < limit) { // ascending: the first is the lowest
+                n++;
+            }
+        }
+        return n;
+    }
+
     long patients() {
         return held.size();
     }

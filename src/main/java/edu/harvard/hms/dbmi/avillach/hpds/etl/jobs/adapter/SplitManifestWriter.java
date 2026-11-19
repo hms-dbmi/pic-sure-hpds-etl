@@ -84,17 +84,15 @@ final class SplitManifestWriter {
         m.put("rejectExamples", e.rejectExamples);
         Map<String, Object> identity = new LinkedHashMap<>();
         identity.put("given", e.identityStudiesGiven());
-        identity.put("used", e.identityStudiesUsed());
-        if (e.identityStudiesUsed()) {
+        if (e.identityStudiesGiven()) {
             identity.put("uri", e.identityStudiesUri());
             identity.put("versionId", e.identityStudiesVersionId);
             identity.put("md5", e.identityStudiesMd5);
             identity.put("rowsRead", e.identityRowsRead);
-            identity.put("rowsOfMultiStudyPatients", e.identityRowsKept);
+            identity.put("rowsKept", e.identityRowsKept);
         }
-        identity.put("multiStudyIdRouting", !e.globalMode().toStudyPartitions() ? "not-copied"
-                : e.identityStudiesUsed() ? "by-study-ids" : "copy-to-every-partition");
-        if (!e.identityStudiesUsed() && e.globalMode().toStudyPartitions()) {
+        identity.put("idRowRouting", e.identityStudiesGiven() ? "by-study-ids" : "copy-to-every-partition");
+        if (!e.identityStudiesGiven()) {
             identity.put("idRowsCopiedWithoutReport", e.idRowsCopiedWithoutReport);
         }
         identity.put("warning", e.identityNote());
@@ -185,7 +183,7 @@ final class SplitManifestWriter {
         m.put("patientsWithConsents", e.index.patients());
         m.put("consentCodesSeen", new ArrayList<>(e.plan().codesSeen));
         m.put("warnings", meta.warnings());
-        if (e.identityStudiesUsed()) {
+        if (e.identityStudiesGiven()) {
             Map<String, Object> id = new LinkedHashMap<>();
             id.put("uri", e.identityStudiesUri());
             id.put("versionId", e.identityStudiesVersionId);

@@ -132,32 +132,148 @@ class AdapterGlobalModesTest {
     }
 
     @Test
-    void global_mode_does_not_read_the_identity_report_and_does_not_need_it() throws Exception {
+    void global_mode_reads_the_identity_report_like_the_others_and_needs_it_to_exist() throws Exception {
         Path out = tmp.resolve("global");
         Outcome o = run(v7().resolve("inputs"), out, Map.of("global-mode", "global", "identity-studies", tmp.resolve("absent.csv").toString()));
-        assertThat(o.exit()).as(o.message()).isZero();
+        assertThat(o.exit()).isEqualTo(5);
+        assertThat(o.message()).contains("identity report does not exist");
+
+        Outcome ok = runV7("global", out);
+        assertThat(ok.exit()).as(ok.message()).isZero();
         JsonNode id = AdapterTestSupport.json(out.resolve("report.json")).get("identityStudies");
         assertThat(id.get("given").asBoolean()).isTrue();
-        assertThat(id.get("used").asBoolean()).isFalse();
-        assertThat(id.get("multiStudyIdRouting").asText()).isEqualTo("not-copied");
-        assertThat(AdapterTestSupport.json(out.resolve("split_manifest.json")).has("identityStudies")).isFalse();
+        assertThat(id.get("rowsKept").asInt()).isEqualTo(6);
+        assertThat(id.get("idRowRouting").asText()).isEqualTo("by-study-ids");
+        assertThat(AdapterTestSupport.json(out.resolve("split_manifest.json")).at("/identityStudies/md5").asText()).hasSize(32);
     }
 
     @Test
-    void global_mode_copies_no_id_row_so_study_specific_ids_do_not_stop_it_while_split_and_both_still_do() throws Exception {
+    void without_the_report_study_specific_ids_stop_every_mode_the_same_way() throws Exception {
         Path inputs = Path.of(AdapterGlobalModesTest.class.getResource("/adapter-vectors/v4/README.md").toURI()).getParent()
                 .resolve("inputs-study-specific-ids");
-        for (String mode : List.of("split", "both")) {
+        for (String mode : List.of("split", "both", "global")) {
             Outcome o = run(inputs, tmp.resolve("o-" + mode), Map.of("global-mode", mode));
             assertThat(o.exit()).as(mode).isEqualTo(3);
             assertThat(o.message()).contains("ID_ROWS_NOT_PATIENT_LEVEL");
         }
-        Path out = tmp.resolve("o-global");
-        Outcome o = run(inputs, out, Map.of("global-mode", "global"));
+    }
+
+    /**
+     * Patient 1 holds phs000000.c1 and, in the global file, a consent of phs999999 that is no partition of the manifest (or one
+     * that is rejected); patient 2 holds phs000000.c1 only; patient 3 holds both studies. The report names the study of every id row.
+     */
+    private Path leakInputs() throws Exception {
+        Path dir = Files.createDirectories(tmp.resolve("leak-inputs"));
+        String c = "\"µ_consentsµ\"";
+        String subj = "\"µ_source_subject_idµ\"";
+        Files.writeString(dir.resolve("global.csv"), String.join("\n",
+                "\"1\"," + c + ",\"\",\"phs000000.c1\",\"0\"", "\"1\"," + c + ",\"\",\"phs999999.c0\",\"0\"",
+                "\"1\"," + subj + ",\"\",\"A-ID-1\",\"0\"", "\"1\"," + subj + ",\"\",\"B-ID-1\",\"0\"",
+                "\"2\"," + c + ",\"\",\"phs000000.c1\",\"0\"", "\"2\"," + subj + ",\"\",\"A-ID-2\",\"0\"",
+                "\"3\"," + c + ",\"\",\"phs000000.c1\",\"0\"", "\"3\"," + c + ",\"\",\"phs999999.c1\",\"0\"",
+                "\"3\"," + subj + ",\"\",\"A-ID-3\",\"0\"", "\"3\"," + subj + ",\"\",\"B-ID-3\",\"0\"", "") );
+        Files.writeString(dir.resolve("a.csv"), String.join("\n", "\"1\",\"µphs000000µxµ\",\"1\",\"\",\"0\"",
+                "\"2\",\"µphs000000µxµ\",\"1\",\"\",\"0\"", "\"3\",\"µphs000000µxµ\",\"1\",\"\",\"0\"", ""));
+        Files.writeString(dir.resolve("b.csv"), String.join("\n", "\"3\",\"µphs999999µxµ\",\"1\",\"\",\"0\"", ""));
+        Files.writeString(dir.resolve("identity.csv"), String.join("\n", "concept,hpds_id,value,study_count,study_ids",
+                "\"µ_source_subject_idµ\",1,\"A-ID-1\",1,\"phs000000\"", "\"µ_source_subject_idµ\",1,\"B-ID-1\",1,\"phs999999\"",
+                "\"µ_source_subject_idµ\",2,\"A-ID-2\",1,\"phs000000\"", "\"µ_source_subject_idµ\",3,\"A-ID-3\",1,\"phs000000\"",
+                "\"µ_source_subject_idµ\",3,\"B-ID-3\",1,\"phs999999\"", ""));
+        writeManifest(dir);
+        return dir;
+    }
+
+    private static void writeManifest(Path dir) throws Exception {
+        StringBuilder b = new StringBuilder("partition,s3_uri,version_id,last_updated,md5\n");
+        for (String[] r : new String[][]{{"global", "global.csv"}, {"phs000000.c1", "a.csv"}, {"phs999999.c1", "b.csv"}}) {
+            b.append(r[0]).append(',').append(r[1]).append(",,2026-01-01T00:00:00Z,")
+                    .append(HexFormat.of().formatHex(MessageDigest.getInstance("MD5").digest(Files.readAllBytes(dir.resolve(r[1]))))).append('\n');
+        }
+        Files.writeString(dir.resolve("allConcepts_manifest.csv"), b.toString());
+    }
+
+    @Test
+    void with_the_report_an_id_of_a_study_the_patient_holds_no_partition_of_goes_to_no_study_partition() throws Exception {
+        Path dir = leakInputs();
+        for (String mode : List.of("split", "both", "global")) {
+            Path out = tmp.resolve("leak-" + mode);
+            Outcome o = run(dir, out, Map.of("global-mode", mode, "identity-studies", dir.resolve("identity.csv").toString(),
+                    "max-reject-fraction", "1", "unmatched-consent-rows", "drop"));
+            assertThat(o.exit()).as(mode + ": " + o.message()).isZero();
+            List<String> rows = AdapterTestSupport.outputRows(out);
+            // patient 1's B-only id is in no partition, the others are where their study is
+            assertThat(rows).as(mode).noneMatch(r -> r.contains("B-ID-1"));
+            assertThat(rows).as(mode).filteredOn(r -> r.contains("A-ID-1")).hasSize(mode.equals("split") ? 1 : mode.equals("both") ? 2 : 1)
+                    .anyMatch(r -> r.startsWith(mode.equals("global") ? "\"global\"," : "\"phs000000.c1\","));
+            assertThat(rows).as(mode).filteredOn(r -> r.contains("A-ID-3") && !r.startsWith("\"global\",")).allMatch(r -> r.startsWith("\"phs000000.c1\","));
+            assertThat(rows).as(mode).filteredOn(r -> r.contains("B-ID-3") && !r.startsWith("\"global\",")).allMatch(r -> r.startsWith("\"phs999999.c1\","));
+            JsonNode report = AdapterTestSupport.json(out.resolve("report.json"));
+            assertThat(report.at("/droppedDetail/studyNotHeld").asInt()).as(mode).isEqualTo(1);
+            assertThat(report.at("/rows/balanced").asBoolean()).as(mode).isTrue();
+        }
+    }
+
+    @Test
+    void with_the_report_an_id_of_a_patient_whose_other_consent_row_is_rejected_stays_out_of_the_study_it_is_not_in() throws Exception {
+        Path dir = leakInputs();
+        // patient 1's phs999999 consent is a numeric-valued row: rejected, so the patient holds phs000000.c1 only
+        Files.writeString(dir.resolve("global.csv"), Files.readString(dir.resolve("global.csv"))
+                .replace("\"µ_consentsµ\",\"\",\"phs999999.c0\"", "\"µ_consentsµ\",\"5\",\"phs999999.c1\""));
+        writeManifest(dir);
+        Path out = tmp.resolve("rejected");
+        Outcome o = run(dir, out, Map.of("global-mode", "both", "identity-studies", dir.resolve("identity.csv").toString(),
+                "max-reject-fraction", "1"));
         assertThat(o.exit()).as(o.message()).isZero();
-        // both of patient 5's ids are in the global partition, once each
-        assertThat(Files.readAllLines(out.resolve("global-allConcepts.csv"))).filteredOn(l -> l.contains("SUBJ-5-")).hasSize(2);
-        assertThat(AdapterTestSupport.json(out.resolve("report.json")).at("/rows/balanced").asBoolean()).isTrue();
+        JsonNode report = AdapterTestSupport.json(out.resolve("report.json"));
+        assertThat(report.at("/rejects/byCode/NUMERIC_NVAL").asInt()).isEqualTo(1);
+        assertThat(AdapterTestSupport.outputRows(out)).noneMatch(r -> r.contains("B-ID-1"));
+        assertThat(AdapterTestSupport.outputRows(out)).filteredOn(r -> r.contains("A-ID-1")).hasSize(2);
+        assertThat(report.at("/droppedDetail/studyNotHeld").asInt()).isEqualTo(1);
+    }
+
+    @Test
+    void the_global_partition_has_the_same_content_in_global_and_both_when_studies_leaves_a_study_out_and_ids_are_study_specific() throws Exception {
+        Path dir = leakInputs();
+        Map<String, String> base = Map.of("identity-studies", dir.resolve("identity.csv").toString(), "studies", "phs999999",
+                "max-reject-fraction", "1", "unmatched-consent-rows", "drop");
+        List<String> content = null;
+        for (String mode : List.of("both", "global")) {
+            Map<String, String> p = new LinkedHashMap<>(base);
+            p.put("global-mode", mode);
+            Path out = tmp.resolve("same-" + mode);
+            Outcome o = run(dir, out, p);
+            assertThat(o.exit()).as(mode + ": " + o.message()).isZero();
+            List<String> global = Files.readAllLines(out.resolve("global-allConcepts.csv")).stream().sorted().toList();
+            if (content == null) {
+                content = global;
+            } else {
+                assertThat(global).as("global in global mode equals global in both mode").isEqualTo(content);
+            }
+            // only patient 3 holds phs999999.c1: A-ID-3 (a phs000000 id) and patients 1 and 2 are out of the phs999999 scope
+            assertThat(global).as(mode).noneMatch(r -> r.contains("A-ID-3") || r.contains("A-ID-1") || r.contains("A-ID-2") || r.contains("B-ID-1"));
+            assertThat(global).as(mode).anyMatch(r -> r.contains("B-ID-3"));
+            assertThat(AdapterTestSupport.json(out.resolve("report.json")).at("/rows/balanced").asBoolean()).as(mode).isTrue();
+        }
+    }
+
+    @Test
+    void a_report_that_lists_an_id_row_twice_with_other_studies_stops_the_run_but_an_exact_repeat_is_read_once() throws Exception {
+        Path dir = leakInputs();
+        Path identity = dir.resolve("identity.csv");
+        String original = Files.readString(identity);
+        Files.writeString(identity, original + "\"µ_source_subject_idµ\",3,\"B-ID-3\",1,\"phs999999\"\n");
+        Outcome same = run(dir, tmp.resolve("same"), Map.of("identity-studies", identity.toString(), "max-reject-fraction", "1",
+                "unmatched-consent-rows", "drop"));
+        assertThat(same.exit()).as(same.message()).isZero();
+        assertThat(AdapterTestSupport.json(tmp.resolve("same/report.json")).at("/identityStudies/rowsKept").asInt()).isEqualTo(5);
+
+        Files.writeString(identity, original + "\"µ_source_subject_idµ\",3,\"B-ID-3\",1,\"phs000000\"\n");
+        for (String mode : List.of("split", "global")) {
+            Outcome o = run(dir, tmp.resolve("conflict-" + mode), Map.of("global-mode", mode, "identity-studies", identity.toString(),
+                    "max-reject-fraction", "1", "unmatched-consent-rows", "drop"));
+            assertThat(o.exit()).as(mode).isEqualTo(3);
+            assertThat(o.message()).contains("IDENTITY_STUDIES_CONFLICT").contains("patient 3");
+        }
     }
 
     @Test

@@ -63,9 +63,10 @@ import java.util.Optional;
  * both. The partition {@code global} is {@code global-allConcepts.csv}, kind {@code global} in {@code split_manifest.json}.
  *
  * <p>{@code --identity-studies} gives the generator's {@code global_allconcepts_identity_studies.csv}, which names the studies
- * of each source-id row; the generator writes those rows once per participant, not once per study. With it, each id row of a
- * patient in several studies goes to the partitions of its own studies. Without it the row is copied to every partition the
- * patient holds (a warning), which is right only for patient-level ids; ids that are study-specific stop the run.
+ * of each source-id row; the generator writes those rows once per participant, not once per study. With it, in every global mode, each
+ * id row goes to the partitions of its own studies that its patient holds (the report decides for a patient in one study as in
+ * several, and an id row it does not list is rejected). Without it the row of a patient in several studies is copied to every
+ * partition the patient holds (a warning), which is right only for patient-level ids; ids that are study-specific stop the run.
  *
  * <p>Exit codes: 2 a guard or the manifest refuses (output under the legacy bucket or not empty, bad parameters,
  * a partition name the runner would refuse, a consent code that is not a positive integer and not allowed,
@@ -113,14 +114,14 @@ public class AdaptAllConceptsForCsvLoaderJob extends AbstractJob<AdaptAllConcept
                         ParamSpec.optional("max-reject-fraction", "Largest share of the input rows that may be rejected (default 0)", "0"),
                         ParamSpec.optional("allow-consent-codes", "Comma list of consent codes accepted although they are not positive "
                                 + "integers (default none)", "0,public"),
-                        ParamSpec.optional("multi-study-ids", "copy (default): ids of patients in several studies go to the partitions "
-                                + "of the studies --identity-studies lists for them, or, without it, to every partition they hold when they "
-                                + "are patient-level (with a warning); refuse: any such patient stops the run", "copy"),
+                        ParamSpec.optional("multi-study-ids", "copy (default): without --identity-studies, ids of patients in several "
+                                + "studies go to every partition they hold when they are patient-level (with a warning); refuse: any such patient stops the run", "copy"),
                         ParamSpec.optional("global-mode", "where the global rows go. both (default): into the study partitions of "
                                 + "their patients and into one partition named global; split: only into the study partitions; global: "
                                 + "only into the partition global (the study partitions hold their data rows only)", "both"),
                         ParamSpec.optional("identity-studies", "global_allconcepts_identity_studies.csv of the generator (s3:// of a "
-                                + "versioned bucket, or a local path): the studies each source-id row applies to. Read by its current "
+                                + "versioned bucket, or a local path): the studies each source-id row applies to; when given it "
+                                + "decides every id row, in every global mode. Read by its current "
                                 + "version id, which must not change during the run; its md5 is recorded", "s3://bucket/data/reports/"
                                 + "global_allconcepts_identity_studies.csv"),
                         ParamSpec.optional("foreign-study-rows", "reject (default): a data row under another study's tree is rejected "
@@ -189,7 +190,7 @@ public class AdaptAllConceptsForCsvLoaderJob extends AbstractJob<AdaptAllConcept
             Path partitionsDir = work.resolve("partitions");
             Path rejectsDir = work.resolve("rejects");
             AdaptationEngine engine = new AdaptationEngine(source, plan, options, manifestUri, partitionsDir, rejectsDir);
-            if (engine.identityStudiesUsed()) {
+            if (engine.identityStudiesGiven()) {
                 engine.identityStudiesVersionId = source.currentVersionId(options.identityStudies())
                         .orElseThrow(() -> new ConfigException("The identity report does not exist: " + options.identityStudies()));
             }
@@ -285,7 +286,7 @@ public class AdaptAllConceptsForCsvLoaderJob extends AbstractJob<AdaptAllConcept
             failures.add("MANIFEST_CHANGED: the manifest moved from version " + manifestVersion + " to "
                     + now.orElse("(absent)") + " while the run was reading its files");
         }
-        if (e.identityStudiesUsed()) {
+        if (e.identityStudiesGiven()) {
             Optional<String> report = source.currentVersionId(e.identityStudiesUri());
             if (report.isEmpty() || !report.get().equals(e.identityStudiesVersionId)) {
                 failures.add("IDENTITY_STUDIES_CHANGED: the identity report moved from version " + e.identityStudiesVersionId + " to "

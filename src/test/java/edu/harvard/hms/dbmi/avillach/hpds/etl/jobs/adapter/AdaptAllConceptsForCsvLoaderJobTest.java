@@ -516,7 +516,7 @@ class AdaptAllConceptsForCsvLoaderJobTest {
     void with_the_identity_report_each_id_row_goes_only_to_the_partitions_of_its_studies() throws IOException {
         idsWrittenOnce();
         String version = identity(idRow(SAMP, 1, "S0", "phs000000"), idRow(SUBJ, 1, "SUBJ", "phs000000;phs999999"),
-                idRow(SAMP, 1, "S9", "phs999999"));
+                idRow(SAMP, 1, "S9", "phs999999"), idRow(SUBJ, 2, "ONLY0", "phs000000"));
 
         Outcome o = run("identity-studies", IDENTITY);
 
@@ -524,7 +524,7 @@ class AdaptAllConceptsForCsvLoaderJobTest {
         assertThat(AdapterTestSupport.outputRows(out)).filteredOn(r -> r.contains("S0")).containsExactly(q("phs000000.c1", 1, SAMP, "", "S0", ""));
         assertThat(AdapterTestSupport.outputRows(out)).filteredOn(r -> r.contains("S9")).containsExactly(q("phs999999.c1", 1, SAMP, "", "S9", ""));
         assertThat(AdapterTestSupport.outputRows(out)).filteredOn(r -> r.contains("\"SUBJ\"")).hasSize(2);
-        // patient 2 is in one study: its id row needs no line of the report
+        // patient 2 is in one study: its id row is in the report, which decides for every patient
         assertThat(AdapterTestSupport.outputRows(out)).contains(q("phs000000.c1", 2, SUBJ, "", "ONLY0", ""));
         JsonNode r = AdapterTestSupport.json(out.resolve("report.json"));
         assertThat(r.at("/rows/balanced").asBoolean()).isTrue();
@@ -532,9 +532,9 @@ class AdaptAllConceptsForCsvLoaderJobTest {
         assertThat(r.at("/identityStudies/versionId").asText()).isEqualTo(version);
         assertThat(r.at("/identityStudies/md5").asText()).isEqualTo(InMemoryVersionedObjectSource.md5(
                 IDENTITY_HEADER + "\n" + String.join("\n", idRow(SAMP, 1, "S0", "phs000000"), idRow(SUBJ, 1, "SUBJ", "phs000000;phs999999"),
-                        idRow(SAMP, 1, "S9", "phs999999")) + "\n"));
-        assertThat(r.at("/identityStudies/rowsRead").asInt()).isEqualTo(3);
-        assertThat(r.at("/identityStudies/rowsOfMultiStudyPatients").asInt()).isEqualTo(3);
+                        idRow(SAMP, 1, "S9", "phs999999"), idRow(SUBJ, 2, "ONLY0", "phs000000")) + "\n"));
+        assertThat(r.at("/identityStudies/rowsRead").asInt()).isEqualTo(4);
+        assertThat(r.at("/identityStudies/rowsKept").asInt()).isEqualTo(4);
         assertThat(o.warnings()).noneMatch(w -> w.contains("identity-studies"));
     }
 
@@ -549,9 +549,9 @@ class AdaptAllConceptsForCsvLoaderJobTest {
     }
 
     @Test
-    void an_id_row_of_a_multi_study_patient_that_the_report_does_not_list_is_rejected_and_never_written() throws IOException {
+    void an_id_row_that_the_report_does_not_list_is_rejected_and_never_written() throws IOException {
         idsWrittenOnce();
-        identity(idRow(SAMP, 1, "S0", "phs000000"), idRow(SUBJ, 1, "SUBJ", "phs000000;phs999999"));
+        identity(idRow(SAMP, 1, "S0", "phs000000"), idRow(SUBJ, 1, "SUBJ", "phs000000;phs999999"), idRow(SUBJ, 2, "ONLY0", "phs000000"));
 
         Outcome strict = run("identity-studies", IDENTITY);
         assertThat(strict.exit()).isEqualTo(3);
@@ -589,7 +589,8 @@ class AdaptAllConceptsForCsvLoaderJobTest {
     @Test
     void a_study_the_report_lists_but_the_patient_does_not_hold_or_that_studies_left_out_drops_the_row() throws IOException {
         idsWrittenOnce();
-        identity(idRow(SAMP, 1, "S0", "phs123456"), idRow(SUBJ, 1, "SUBJ", "phs000000;phs999999"), idRow(SAMP, 1, "S9", "phs999999"));
+        identity(idRow(SAMP, 1, "S0", "phs123456"), idRow(SUBJ, 1, "SUBJ", "phs000000;phs999999"), idRow(SAMP, 1, "S9", "phs999999"),
+                idRow(SUBJ, 2, "ONLY0", "phs000000"));
 
         Outcome o = run("identity-studies", IDENTITY);
         assertThat(o.exit()).as(o.message()).isZero();
@@ -610,7 +611,8 @@ class AdaptAllConceptsForCsvLoaderJobTest {
     @Test
     void the_identity_report_is_read_by_the_version_pinned_at_the_start_and_must_not_move() throws IOException {
         idsWrittenOnce();
-        identity(idRow(SAMP, 1, "S0", "phs000000"), idRow(SUBJ, 1, "SUBJ", "phs000000;phs999999"), idRow(SAMP, 1, "S9", "phs999999"));
+        identity(idRow(SAMP, 1, "S0", "phs000000"), idRow(SUBJ, 1, "SUBJ", "phs000000;phs999999"), idRow(SAMP, 1, "S9", "phs999999"),
+                idRow(SUBJ, 2, "ONLY0", "phs000000"));
         src.beforeOpen = opened -> {
             if (opened.startsWith(IDENTITY)) {
                 src.put(IDENTITY, IDENTITY_HEADER + "\n");
@@ -661,11 +663,11 @@ class AdaptAllConceptsForCsvLoaderJobTest {
         Outcome o = run();
 
         assertThat(o.exit()).as(o.message()).isZero();
-        assertThat(o.warnings()).anyMatch(w -> w.startsWith("1 source-id row(s) of patients in several studies were copied to every partition")
+        assertThat(o.warnings()).anyMatch(w -> w.startsWith("1 source-id row(s) of patients in several studies were taken to belong to every partition")
                 && w.contains("no --identity-studies report was given"));
         JsonNode id = AdapterTestSupport.json(out.resolve("report.json")).get("identityStudies");
         assertThat(id.get("given").asBoolean()).isFalse();
-        assertThat(id.get("multiStudyIdRouting").asText()).isEqualTo("copy-to-every-partition");
+        assertThat(id.get("idRowRouting").asText()).isEqualTo("copy-to-every-partition");
         assertThat(id.get("idRowsCopiedWithoutReport").asInt()).isEqualTo(1);
         assertThat(id.get("warning").asText()).contains("no --identity-studies report was given");
         // and with the report given the copy note is gone (the id row that was written once per study is now a repeat, merged)

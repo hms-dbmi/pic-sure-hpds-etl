@@ -22,7 +22,7 @@
 //                         global only, the study partitions hold their data rows; both: both. A partition global is a different
 //                         kind of partition (split_manifest.json kind: global); see docs/ADAPT_ALLCONCEPTS_CSVLOADER.md
 //   --identity-studies    optional: global_allconcepts_identity_studies.csv of the generator (s3://, versioned bucket); with it
-//                         each source-id row of a patient in several studies goes to the partitions of its own studies
+//                         each source-id row goes to the partitions of its own studies, in every mode; a row it does not list is rejected
 //   --foreign-study-rows  reject (default) | drop: STOPGAP, a data row under another study's tree is dropped with a warning
 //                         instead of rejected (never loaded either way)
 //   --unmatched-consent-rows  reject (default) | drop: STOPGAP, a global _consents row naming no manifest partition

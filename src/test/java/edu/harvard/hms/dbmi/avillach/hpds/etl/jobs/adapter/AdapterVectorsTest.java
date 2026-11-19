@@ -214,8 +214,8 @@ class AdapterVectorsTest {
         assertThat(id.get("md5").asText()).hasSize(32).isEqualTo(md5Of(vectorDir("v6").resolve("inputs/global_allconcepts_identity_studies.csv")));
         assertThat(id.get("versionId").asText()).isNotBlank();
         assertThat(id.get("rowsRead").asInt()).isEqualTo(6);
-        assertThat(id.get("rowsOfMultiStudyPatients").asInt()).isEqualTo(3);
-        assertThat(id.get("multiStudyIdRouting").asText()).isEqualTo("by-study-ids");
+        assertThat(id.get("rowsKept").asInt()).isEqualTo(6);
+        assertThat(id.get("idRowRouting").asText()).isEqualTo("by-study-ids");
         assertThat(id.get("warning").isNull()).isTrue();
         assertThat(AdapterTestSupport.json(out.resolve("split_manifest.json")).at("/identityStudies/md5").asText()).isEqualTo(id.get("md5").asText());
         assertThat(report.at("/droppedDetail/duplicateIdRows").asInt()).isZero();
