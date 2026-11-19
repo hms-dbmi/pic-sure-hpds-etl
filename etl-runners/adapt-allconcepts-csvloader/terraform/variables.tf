@@ -114,6 +114,12 @@ variable "allow_consent_codes" {
   description = "--allow-consent-codes: comma-separated consent codes accepted although they are not positive integers"
 }
 
+variable "identity_studies" {
+  type        = string
+  default     = ""
+  description = "--identity-studies: s3:// URI of global_allconcepts_identity_studies.csv, the studies each source-id row applies to. Empty: none."
+}
+
 variable "multi_study_ids" {
   type        = string
   default     = "copy"

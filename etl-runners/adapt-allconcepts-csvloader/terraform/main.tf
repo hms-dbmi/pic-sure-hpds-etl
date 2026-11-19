@@ -44,7 +44,8 @@ module "etl_runner" {
       zero_timestamps        = "blank"
     },
     var.studies != "" ? { studies = var.studies } : {},
-    var.allow_consent_codes != "" ? { allow_consent_codes = var.allow_consent_codes } : {}
+    var.allow_consent_codes != "" ? { allow_consent_codes = var.allow_consent_codes } : {},
+    var.identity_studies != "" ? { identity_studies = var.identity_studies } : {}
   )
 
   tags = merge({

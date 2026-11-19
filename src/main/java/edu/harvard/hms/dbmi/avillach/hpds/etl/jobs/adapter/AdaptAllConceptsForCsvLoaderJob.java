@@ -58,6 +58,11 @@ import java.util.Optional;
  * {@code --unmatched-consent-rows=drop} for {@code CONSENT_NOT_IN_MANIFEST} of a {@code _consents} row. The rows are never
  * written, with either value; every other reject code is unaffected.
  *
+ * <p>{@code --identity-studies} gives the generator's {@code global_allconcepts_identity_studies.csv}, which names the studies
+ * of each source-id row; the generator writes those rows once per participant, not once per study. With it, each id row of a
+ * patient in several studies goes to the partitions of its own studies. Without it the row is copied to every partition the
+ * patient holds (a warning), which is right only for patient-level ids; ids that are study-specific stop the run.
+ *
  * <p>Exit codes: 2 a guard or the manifest refuses (output under the legacy bucket or not empty, bad parameters,
  * a partition name the runner would refuse, a consent code that is not a positive integer and not allowed,
  * a version id missing); 3 the data does not hold up (MD5 mismatch, the manifest moved during the run, ids that
@@ -104,8 +109,13 @@ public class AdaptAllConceptsForCsvLoaderJob extends AbstractJob<AdaptAllConcept
                         ParamSpec.optional("max-reject-fraction", "Largest share of the input rows that may be rejected (default 0)", "0"),
                         ParamSpec.optional("allow-consent-codes", "Comma list of consent codes accepted although they are not positive "
                                 + "integers (default none)", "0,public"),
-                        ParamSpec.optional("multi-study-ids", "copy (default): ids of patients in several studies go to every partition "
-                                + "they hold when they are patient-level; refuse: any such patient stops the run", "copy"),
+                        ParamSpec.optional("multi-study-ids", "copy (default): ids of patients in several studies go to the partitions "
+                                + "of the studies --identity-studies lists for them, or, without it, to every partition they hold when they "
+                                + "are patient-level (with a warning); refuse: any such patient stops the run", "copy"),
+                        ParamSpec.optional("identity-studies", "global_allconcepts_identity_studies.csv of the generator (s3:// of a "
+                                + "versioned bucket, or a local path): the studies each source-id row applies to. Read by its current "
+                                + "version id, which must not change during the run; its md5 is recorded", "s3://bucket/data/reports/"
+                                + "global_allconcepts_identity_studies.csv"),
                         ParamSpec.optional("foreign-study-rows", "reject (default): a data row under another study's tree is rejected "
                                 + "(STUDY_PARTITION_MISMATCH); drop: it is not written, not counted as rejected, and each partition "
                                 + "gets a warning with the foreign study nodes. A stopgap for a generator that selects rows by "
@@ -149,10 +159,11 @@ public class AdaptAllConceptsForCsvLoaderJob extends AbstractJob<AdaptAllConcept
         String output = ctx.require("output");
         String outputDir = output.endsWith("/") ? output : output + "/";
         log.info("zero-timestamps=blank multi-study-ids={} max-reject-fraction={} studies={} allow-consent-codes={} "
-                        + "foreign-study-rows={} unmatched-consent-rows={}",
+                        + "foreign-study-rows={} unmatched-consent-rows={} identity-studies={}",
                 options.refuseMultiStudy() ? "refuse" : "copy", options.maxRejectFraction(),
                 options.studies().isEmpty() ? "all" : options.studies(), options.allowCodes(),
-                options.dropForeignStudyRows() ? "drop" : "reject", options.dropUnmatchedConsentRows() ? "drop" : "reject");
+                options.dropForeignStudyRows() ? "drop" : "reject", options.dropUnmatchedConsentRows() ? "drop" : "reject",
+                options.identityStudies() == null ? "none" : options.identityStudies());
 
         // --- the manifest, pinned to the version read now ---------------------------------------------------------
         String manifestVersion = source.currentVersionId(manifestUri)
@@ -170,6 +181,10 @@ public class AdaptAllConceptsForCsvLoaderJob extends AbstractJob<AdaptAllConcept
             Path partitionsDir = work.resolve("partitions");
             Path rejectsDir = work.resolve("rejects");
             AdaptationEngine engine = new AdaptationEngine(source, plan, options, manifestUri, partitionsDir, rejectsDir);
+            if (options.identityStudies() != null) {
+                engine.identityStudiesVersionId = source.currentVersionId(options.identityStudies())
+                        .orElseThrow(() -> new ConfigException("The identity report does not exist: " + options.identityStudies()));
+            }
             try {
                 engine.run();
             } catch (DataException | InfrastructureException e) {
@@ -250,6 +265,13 @@ public class AdaptAllConceptsForCsvLoaderJob extends AbstractJob<AdaptAllConcept
         if (now.isEmpty() || !now.get().equals(manifestVersion)) {
             failures.add("MANIFEST_CHANGED: the manifest moved from version " + manifestVersion + " to "
                     + now.orElse("(absent)") + " while the run was reading its files");
+        }
+        if (e.identityStudiesGiven()) {
+            Optional<String> report = source.currentVersionId(e.identityStudiesUri());
+            if (report.isEmpty() || !report.get().equals(e.identityStudiesVersionId)) {
+                failures.add("IDENTITY_STUDIES_CHANGED: the identity report moved from version " + e.identityStudiesVersionId + " to "
+                        + report.orElse("(absent)") + " while the run was reading it");
+            }
         }
         return failures;
     }
@@ -351,7 +373,11 @@ public class AdaptAllConceptsForCsvLoaderJob extends AbstractJob<AdaptAllConcept
         }
         log.info("Wrote {} partition file(s) and {} to {}", engine.plan().partitions.size(), SplitManifestWriter.SPLIT_MANIFEST,
                 outputDir);
-        return new Output(summary(engine, List.of()), meta.warnings(), engine.plan().partitions.size());
+        List<String> notes = new ArrayList<>(meta.warnings());
+        if (engine.identityNote() != null) {
+            notes.add(engine.identityNote());
+        }
+        return new Output(summary(engine, List.of()), notes, engine.plan().partitions.size());
     }
 
     /** Uploads one file; the key is remembered before the call, since a failed multipart upload may still have left something. */

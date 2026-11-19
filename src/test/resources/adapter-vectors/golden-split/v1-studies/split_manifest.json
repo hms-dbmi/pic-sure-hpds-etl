@@ -1,0 +1,42 @@
+{
+  "job" : "adapt-allconcepts-csvloader",
+  "input" : {
+    "versionId" : "local-472-1795056670072",
+    "md5" : "becfa442dbf72a66ebc9ac0c890da432",
+    "rowCount" : 4
+  },
+  "options" : {
+    "studies" : [ "phs999999" ],
+    "maxRejectFraction" : 0.0,
+    "allowConsentCodes" : [ ],
+    "multiStudyIds" : "copy",
+    "foreignStudyRows" : "reject",
+    "unmatchedConsentRows" : "reject",
+    "zeroTimestamps" : "blank"
+  },
+  "rows" : {
+    "input" : 26,
+    "globalCopies" : 0,
+    "written" : 12,
+    "rejected" : 0,
+    "dropped" : 14,
+    "balanced" : true
+  },
+  "rejects" : {
+    "total" : 0,
+    "byCode" : { },
+    "byFile" : { },
+    "linesNotKeptAfterCap" : 0
+  },
+  "multiStudyPatients" : 1,
+  "patientsWithConsents" : 4,
+  "consentCodesSeen" : [ "1", "2" ],
+  "warnings" : [ "12 global row(s) of studies left out by --studies dropped" ],
+  "partitions" : [ {
+    "name" : "phs999999.c1",
+    "kind" : "study",
+    "file" : "phs999999.c1-allConcepts.csv",
+    "rows" : 12,
+    "patients" : 2
+  } ]
+}

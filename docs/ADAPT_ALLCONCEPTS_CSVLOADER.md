@@ -36,7 +36,8 @@ either orchestrator: it is started by hand from its own Jenkins job.
 | `--studies=` | all | comma list of study ids to adapt; unknown ids are refused |
 | `--max-reject-fraction=` | `0` | largest share of all input rows that may be rejected |
 | `--allow-consent-codes=` | none | consent codes accepted although they are not positive integers (`0`, `public`) |
-| `--multi-study-ids=` | `copy` | `copy`: ids of patients in several studies go to every partition they hold when they are patient-level; `refuse`: any such patient stops the run |
+| `--multi-study-ids=` | `copy` | `copy`: ids of patients in several studies go to the partitions of the studies `--identity-studies` lists for them or, without it, to every partition they hold when they are patient-level (with a warning); `refuse`: any such patient stops the run |
+| `--identity-studies=` | none | the generator's `global_allconcepts_identity_studies.csv` (`s3://` of a versioned bucket, or a local path): which studies each source-id row applies to. Read by its current version id, recorded with its md5, and it must not change during the run (`IDENTITY_STUDIES_CHANGED`, exit 3) |
 | `--foreign-study-rows=` | `reject` | `reject`: a data row whose first node is another study than its partition's is rejected (`STUDY_PARTITION_MISMATCH`); `drop`: **stopgap**, see [Stopgap drops](#stopgap-drops-for-a-generator-bug) |
 | `--unmatched-consent-rows=` | `reject` | `reject`: a global `_consents` row naming no partition of the manifest is rejected (`CONSENT_NOT_IN_MANIFEST`); `drop`: **stopgap**, see below |
 | `--zero-timestamps=` | `blank` | the only accepted value; it is a parameter so the choice shows in the logs |
@@ -45,6 +46,11 @@ either orchestrator: it is started by hand from its own Jenkins job.
 The manifest is read as `GenerateAllConceptsManifestJob` writes it: header `partition,s3_uri,version_id,last_updated,md5`, row `global`
 (the global file) and one row `{study}.c{code}` per consent group. Columns after the fifth are ignored. A relative local `s3_uri` is
 taken from the manifest's directory.
+
+The identity report has header `concept,hpds_id,value,study_count,study_ids`, one row per source-subject and source-sample id row
+(the concept as the global file writes it, `µ` or `\`), `study_ids` the studies joined with `;`. A file that is not in that form is a
+data error (`IDENTITY_STUDIES_FORMAT`, exit 3), a report that does not exist is exit 5. Only the rows of patients in several studies
+are kept in memory.
 
 Every file is fetched **by its manifest `version_id`** (a versioned `GetObject`, not the current object) and its MD5 is computed
 while streaming; a mismatch with the manifest's `md5` ends the run (exit 3) naming the partition. The manifest's own current version
@@ -68,7 +74,7 @@ Under `--output`, uploaded only after every check has passed, `split_manifest.js
 |---|---|
 | `<partition>-allConcepts.csv` | `{study}.c{code}`; no header; five fields per record, **every field double-quoted** (`"` doubled), LF, UTF-8; **not sorted** (the runner sorts by column 2); timestamp `""` when 0 |
 | `split_manifest.json` | the runner's contract: `partitions[] = {name, kind: "study", file, rows, patients}` plus `job`, `runId`, `generatedAt`, `input {uri, versionId, md5, rowCount}`, `rows {input, globalCopies, written, rejected, dropped, balanced}`, `rejects`, `multiStudyPatients`, `consentCodesSeen`, `warnings` |
-| `report.json` | the same numbers with the detail: dropped by reason, per-partition counts, the first message per reject code, timestamp conversions |
+| `report.json` | the same numbers with the detail: dropped by reason, per-partition counts, the first message per reject code, timestamp conversions, and `identityStudies` (whether the report was given, its version id and md5, rows read and kept, how multi-study id rows were routed, the copy warning) |
 | `rejects/<partition>.csv`, `rejects/global.csv` | only when non-empty: `"CODE",<record number>,"<original record>"`, capped at 100 000 lines per file (the counts are complete) |
 
 `rowCount` in `input` is the number of rows of the manifest; the data rows read are `rows.input`.
@@ -105,18 +111,33 @@ study); D2 is *copy* (an id row goes to every partition the patient holds).
 |---|---|---|
 | `_consents` with text `S.cN`, empty number | partition `S.cN` only (D1) | text not a partition of the manifest: reject `CONSENT_NOT_IN_MANIFEST`; a number in the numeric column: reject `NUMERIC_NVAL`; a partition left out by `--studies`: dropped |
 | `_studies_consents\S\...` (any depth below `S`) | every partition of study `S` the patient holds (D1) | study not in the manifest: reject `CONSENT_NOT_IN_MANIFEST`; study left out: dropped; the patient holds no partition of `S`: dropped (`studyNotHeld`) |
-| `_source_subject_id`, `_source_sample_id` | every partition the patient holds, one row each, after de-duplication (D2) | see below |
+| `_source_subject_id`, `_source_sample_id` | a patient in one study: every partition it holds, as read. A patient in several studies: the partitions of the studies the identity report lists for the row (D2), one row each, after de-duplication | see below |
 | any other path | rejected `UNKNOWN_GLOBAL_PATH` (a case variant of a reserved path: `NON_CANONICAL_PATH`) | |
 | any global row of a patient with no `_consents` row in scope | dropped, counted (`globalNoConsent`) | |
 
-Id rows and patients in several studies: the global file repeats a participant's ids once per study they are in, with no study
-attribution. For a patient in *k* studies each distinct id row (same path, values and timestamp) must therefore occur **exactly k
-times** (more is a duplicate, merged and counted). If any occurs fewer than *k* times the ids are study-specific, and copying them to
-every partition would put an id in a study it does not belong to: with `--multi-study-ids=copy` the run fails (exit 3,
-`ID_ROWS_NOT_PATIENT_LEVEL`, naming up to ten patient ids and paths, never values); with `refuse` any patient in two or more studies
-fails it (`MULTI_STUDY_PATIENTS`). *k* counts the studies of the whole manifest, so a patient in a study that `--studies` left out is
-still multi-study and its id rows are still merged. An id row of a patient in a single study is copied as read and **not**
-de-duplicated (that would need a memory entry per row; the generator writes each once).
+Id rows and patients in several studies: the global file does not say which study an id row belongs to, and the generator now
+writes each source-subject and source-sample row **once** for all studies (the order of rows is not meaningful), so a row of a patient
+in several studies occurs once whether it applies to one study or to all. The report `global_allconcepts_identity_studies.csv` says
+which. The id rows of a patient in a **single** study are copied as read to every partition it holds and are **not** de-duplicated
+(that would need a memory entry per row), with or without the report.
+
+- **With `--identity-studies`**, each id row of a patient in several studies is written once to the partitions of the studies the report
+  lists for it that the patient holds, and to no others: an id of study A never lands in the patient's study-B partition. A row the
+  report does not list is rejected (`ID_ROW_NOT_IN_IDENTITY_STUDIES`, listed in `rejects/global.csv`, counted against
+  `--max-reject-fraction`); a row whose studies the patient holds no partition of is dropped (`droppedDetail.studyNotHeld`), or
+  `excludedStudy` when the studies were left out by `--studies`. Repeats of a row are duplicates, merged and counted
+  (`duplicateIdRows`) with a warning. The report's version id and md5 are in `report.json` (`identityStudies`) and
+  `split_manifest.json` (`identityStudies`).
+- **Without it** (`--multi-study-ids=copy`, the default) the row is copied to every partition the patient holds, which is right only
+  when the ids are patient-level. That is checked as before: for a patient in *k* studies each distinct id row (same path, values and
+  timestamp) must occur **exactly k times** (more is a duplicate, merged and counted). If any occurs fewer than *k* times, which is
+  what the generator's single write looks like, the ids are study-specific, and the run fails (exit 3, `ID_ROWS_NOT_PATIENT_LEVEL`,
+  naming up to ten patient ids and paths, never values, and pointing to `--identity-studies`). When it passes, the run warns that the
+  rows were copied to every partition without a report (`report.json` `identityStudies.warning`, and the job's warnings).
+- **`--multi-study-ids=refuse`**: any patient in two or more studies fails the run (`MULTI_STUDY_PATIENTS`), with or without the
+  report.
+
+*k* counts the studies of the whole manifest, so a patient in a study that `--studies` left out is still multi-study.
 
 A data row in a partition file is accepted only if its first path node equals the partition's study (else `STUDY_PARTITION_MISMATCH`,
 or dropped with `--foreign-study-rows=drop`) and its patient has a `_consents` row for exactly that partition (else
@@ -170,7 +191,7 @@ A row is never silently changed: the only edits are the timestamp rules below an
 | `NUMERIC_NVAL` | numeric column neither empty nor a finite decimal (`nan`, `inf`, `12L`, whitespace) |
 | `BAD_TIMESTAMP` | not empty, an integer, or an ISO-8601 date/date-time |
 | `STUDY_PARTITION_MISMATCH`, `DATA_ROW_WITHOUT_CONSENT` | partition files, see above |
-| `CONSENT_NOT_IN_MANIFEST`, `UNKNOWN_GLOBAL_PATH` | global file, see the routing table |
+| `CONSENT_NOT_IN_MANIFEST`, `UNKNOWN_GLOBAL_PATH`, `ID_ROW_NOT_IN_IDENTITY_STUDIES` | global file, see the routing table |
 
 Timestamps: empty or `0` is written empty; another integer is kept; an ISO instant with `Z` or an offset, a zoneless date-time
 (`uuuu-MM-dd HH:mm:ss[.fraction]` or ISO `T`, read as UTC) or a bare date (midnight UTC) becomes epoch milliseconds (0 after
@@ -187,9 +208,9 @@ Accounting: every record read ends as written, rejected or dropped, and a global
 |---|---|
 | 0 | done; notes such as dropped headers, rows dropped by a stopgap option or rejects within the allowed fraction are warnings in the report (`SUCCESS_WITH_WARNINGS`, still exit 0, which `validate.sh` turns into an UNSTABLE build) |
 | 2 | the refusals listed under Inputs (including a row of an `s3://` manifest that does not name an `s3://` object, `MANIFEST_BAD_URI`) |
-| 3 | `MD5_MISMATCH`; `VERSION_NOT_FOUND` (a version the manifest pins no longer exists); `PUBLISH_CLEANUP_FAILED`; `MANIFEST_CHANGED`; `ID_ROWS_NOT_PATIENT_LEVEL`; `MULTI_STUDY_PATIENTS`; `INVALID_UTF8`; `REJECT_FRACTION_EXCEEDED` (more rejects than `--max-reject-fraction` of the input rows); `EMPTY_PARTITION` (a partition ends with 0 rows); `ROW_ACCOUNTING_UNBALANCED` |
+| 3 | `MD5_MISMATCH`; `VERSION_NOT_FOUND` (a version the manifest pins no longer exists); `PUBLISH_CLEANUP_FAILED`; `MANIFEST_CHANGED`; `ID_ROWS_NOT_PATIENT_LEVEL`; `MULTI_STUDY_PATIENTS`; `IDENTITY_STUDIES_FORMAT`; `IDENTITY_STUDIES_CHANGED`; `INVALID_UTF8`; `REJECT_FRACTION_EXCEEDED` (more rejects than `--max-reject-fraction` of the input rows); `EMPTY_PARTITION` (a partition ends with 0 rows); `ROW_ACCOUNTING_UNBALANCED` |
 | 4 | S3 or disk failure, including a read that breaks part-way (`READ_FAILED`, naming the object) and an upload that fails once its cleanup worked (Jenkins retries once) |
-| 5 | an input does not exist (the manifest, a local file), or a version id is missing |
+| 5 | an input does not exist (the manifest, the identity report, a local file), or a version id is missing |
 
 Rejected rows are kept out of the data and listed in `rejects/`; set `--max-reject-fraction` deliberately, and only after reading the
 report of a run at `0`.
@@ -197,7 +218,7 @@ report of a run at `0`.
 ## Memory and disk
 
 Files are streamed (a record at a time), never loaded. What is kept: the patient-to-consents index (about 100 bytes per patient that
-holds a consent), the id rows of patients in more than one study, and counters. The patient count of a partition is the number of
+holds a consent), the id rows of patients in more than one study (and, with `--identity-studies`, the report's rows for those patients), and counters. The patient count of a partition is the number of
 patients granted it by a valid `_consents` row (every such patient has that row written to the partition, and no other patient has a
 row there), counted in the index as a patient gains the partition: one `long` per partition, whatever the patient ids are. At most
 64 output files are open at once. The output is

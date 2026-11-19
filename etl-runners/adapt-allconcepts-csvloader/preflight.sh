@@ -7,6 +7,7 @@
 #   TF_VAR_manifest_uri         required   s3:// URI of allConcepts_manifest.csv
 #   TF_VAR_output_uri           required   s3:// prefix that must be empty
 #   TF_VAR_studies              optional   comma-separated study ids (the size check counts only these)
+#   TF_VAR_identity_studies     optional   s3:// URI of global_allconcepts_identity_studies.csv
 #   TF_VAR_root_volume_size     optional   runner root volume in GiB (default 500, as in variables.tf)
 #   AWS_REGION                  optional   default us-east-1
 #
@@ -15,6 +16,7 @@
 #     (avillach-73-bdcatalyst-etl anywhere in it) and holds no object yet
 #   - the manifest exists, its bucket is versioned, and this role can ListBucketVersions and
 #     GetObjectVersion there (the job reads every file by version id). One probe per run, not per file.
+#   - the identity report, when given, is an s3:// object in a versioned bucket that exists (the job pins its current version)
 #   - the runner's root volume can hold the output: the job writes its output once locally before uploading, so
 #     2 x (ContentLength of the in-scope manifest objects, global included) + 10 GiB of headroom (global rows
 #     copied into several partitions, the container image) must fit TF_VAR_root_volume_size GiB
@@ -36,6 +38,7 @@ LEGACY_MARKER="avillach-73-bdcatalyst-etl"
 echo "Pre-flight: adapt-allconcepts-csvloader"
 echo "  manifest: $MANIFEST"
 echo "  output:   $OUTPUT"
+[[ -z "$(trim "${TF_VAR_identity_studies:-}")" ]] || echo "  identity: $(trim "${TF_VAR_identity_studies:-}")"
 echo ""
 
 bucket_of() { local rest="${1#s3://}"; echo "${rest%%/*}"; }
@@ -85,6 +88,21 @@ else
     # check() hides the command's output; show the AWS error so a FAIL names its cause.
     if [ -s "$PROBE_ERR" ]; then sed 's/^/         aws: /' "$PROBE_ERR" | head -n 3; fi
     rm -f "$PROBE_ERR"
+fi
+
+# --- the identity report ----------------------------------------------------
+
+IDENTITY="$(trim "${TF_VAR_identity_studies:-}")"
+if [[ -n "$IDENTITY" ]]; then
+    if [[ "$IDENTITY" != s3://*/* ]]; then
+        fail "IDENTITY_STUDIES must be an s3:// URI (the job pins its version), got: $IDENTITY"
+    else
+        IBUCKET="$(bucket_of "$IDENTITY")"
+        IKEY="$(key_of "$IDENTITY")"
+        IVERSIONING=$(aws s3api get-bucket-versioning --bucket "$IBUCKET" --region "$REGION" --query Status --output text 2>/dev/null || true)
+        check "identity report bucket '$IBUCKET' has versioning Enabled (is: ${IVERSIONING:-never enabled})" test "$IVERSIONING" = "Enabled"
+        check "identity report exists: $IDENTITY" aws s3api head-object --bucket "$IBUCKET" --key "$IKEY" --region "$REGION"
+    fi
 fi
 
 # --- the runner's disk ------------------------------------------------------

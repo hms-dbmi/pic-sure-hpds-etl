@@ -1,0 +1,50 @@
+{
+  "job" : "adapt-allconcepts-csvloader",
+  "input" : {
+    "versionId" : "local-234-1795056670074",
+    "md5" : "d986b3633b094bdab0df39891b32445d",
+    "rowCount" : 2
+  },
+  "options" : {
+    "studies" : [ ],
+    "maxRejectFraction" : 0.5,
+    "allowConsentCodes" : [ ],
+    "multiStudyIds" : "copy",
+    "foreignStudyRows" : "reject",
+    "unmatchedConsentRows" : "reject",
+    "zeroTimestamps" : "blank"
+  },
+  "rows" : {
+    "input" : 18,
+    "globalCopies" : 0,
+    "written" : 9,
+    "rejected" : 5,
+    "dropped" : 4,
+    "balanced" : true
+  },
+  "rejects" : {
+    "total" : 5,
+    "byCode" : {
+      "BAD_TIMESTAMP" : 1,
+      "EMBEDDED_LINE_BREAK" : 1,
+      "MALFORMED_RECORD" : 1,
+      "NON_CANONICAL_PATH" : 1,
+      "NUMERIC_NVAL" : 1
+    },
+    "byFile" : {
+      "phs123456.c1" : 5
+    },
+    "linesNotKeptAfterCap" : 0
+  },
+  "multiStudyPatients" : 0,
+  "patientsWithConsents" : 2,
+  "consentCodesSeen" : [ "1" ],
+  "warnings" : [ "2 header line(s) dropped", "1 global row(s) of patients with no consent in scope dropped", "5 row(s) rejected, within --max-reject-fraction=0.5", "3 ISO timestamp(s) converted to epoch milliseconds" ],
+  "partitions" : [ {
+    "name" : "phs123456.c1",
+    "kind" : "study",
+    "file" : "phs123456.c1-allConcepts.csv",
+    "rows" : 9,
+    "patients" : 2
+  } ]
+}

@@ -17,6 +17,7 @@ import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -38,12 +39,19 @@ import java.util.TreeMap;
  * <ul>
  *   <li>{@code _consents} with text {@code S.cN} and no number: that partition only;</li>
  *   <li>{@code _studies_consents\S\...}: every partition of study S that the patient holds;</li>
- *   <li>{@code _source_subject_id}, {@code _source_sample_id}: every partition the patient holds, once each. For a
- *       patient in k studies each distinct id row must occur exactly k times in the global file (the generator
- *       writes a participant's ids once per study they are in); fewer means the ids are study-specific, which
- *       {@code --multi-study-ids=copy} cannot honour and stops the run ({@code ID_ROWS_NOT_PATIENT_LEVEL});
- *       more are duplicates and are merged. A single-study patient's id rows are copied as read: they are not
- *       de-duplicated (the generator writes them once), which keeps memory flat;</li>
+ *   <li>{@code _source_subject_id}, {@code _source_sample_id}: an id row of a patient in one study goes to every
+ *       partition the patient holds, as read (not de-duplicated, which keeps memory flat). For a patient in several
+ *       studies the global file does not say which study an id row belongs to, so:
+ *       <ul>
+ *         <li>with the generator's identity report ({@code --identity-studies}) the row goes to the partitions of the
+ *             studies the report lists for it, and only those; a row the report does not list is rejected
+ *             ({@code ID_ROW_NOT_IN_IDENTITY_STUDIES}). The generator writes each such row once, and a repeat is a
+ *             duplicate, merged;</li>
+ *         <li>without it, {@code --multi-study-ids=copy} copies the row to every partition the patient holds, which is
+ *             right only when the ids are patient-level: the older generator wrote a participant's ids once per study,
+ *             so each distinct id row must occur exactly k times for a patient in k studies. Fewer means the ids are
+ *             study-specific and the run stops ({@code ID_ROWS_NOT_PATIENT_LEVEL}); more are duplicates, merged.</li>
+ *       </ul></li>
  *   <li>any other path: rejected {@code UNKNOWN_GLOBAL_PATH}; a patient with no consent in scope: dropped, counted.</li>
  * </ul>
  *
@@ -63,6 +71,9 @@ final class AdaptationEngine {
     static final String ID_ROWS_NOT_PATIENT_LEVEL = "ID_ROWS_NOT_PATIENT_LEVEL";
     static final String MD5_MISMATCH = "MD5_MISMATCH";
     static final String MULTI_STUDY_PATIENTS = "MULTI_STUDY_PATIENTS";
+    static final String ID_ROW_NOT_IN_IDENTITY_STUDIES = "ID_ROW_NOT_IN_IDENTITY_STUDIES";
+    static final String IDENTITY_STUDIES_FORMAT = "IDENTITY_STUDIES_FORMAT";
+    static final String IDENTITY_STUDIES_HEADER = "concept,hpds_id,value,study_count,study_ids";
     static final String GLOBAL = "global";
 
     /** Lines kept per rejects file; the counts are always complete. */
@@ -96,9 +107,30 @@ final class AdaptationEngine {
     long timestampsBlanked;
     long idRowsBuffered;
     long rejectLinesDropped;
+    /** The identity report's version, set by the job before {@link #run()} when {@code --identity-studies} is given. */
+    String identityStudiesVersionId;
+    /** Computed while the report is read. */
+    String identityStudiesMd5;
+    long identityRowsRead;
+    long identityRowsKept;
+    /** Id rows of multi-study patients that were copied to every partition because there is no identity report. */
+    long idRowsCopiedWithoutReport;
 
     private final AdapterRowCheck check = new AdapterRowCheck();
-    private final Map<Integer, LinkedHashMap<String, int[]>> multiStudyIds = new LinkedHashMap<>();
+    private final Map<Integer, LinkedHashMap<String, IdRow>> multiStudyIds = new LinkedHashMap<>();
+    /** Study set of each source-id row of a multi-study patient, by {@code concept, patient, value}; report given only. */
+    private final Map<String, int[]> identityStudies = new HashMap<>();
+    private final Map<String, int[]> studySets = new HashMap<>();
+
+    /** A distinct id row of a multi-study patient: how often it was read, and the studies it is for (null: not known). */
+    private static final class IdRow {
+        int count;
+        final int[] studies;
+
+        IdRow(int[] studies) {
+            this.studies = studies;
+        }
+    }
 
     AdaptationEngine(VersionedObjectSource source, Plan plan, AdapterOptions options, String manifestUri, Path partitionsDir,
                      Path rejectsDir) throws IOException {
@@ -128,6 +160,10 @@ final class AdaptationEngine {
             throw new DataException(MULTI_STUDY_PATIENTS + ": " + index.multiStudyPatients() + " patient(s) hold consents of more than "
                     + "one study and --multi-study-ids=refuse");
         }
+        if (options.identityStudies() != null) {
+            log.info("Reading the identity report {}", options.identityStudies());
+            readIdentityStudies();
+        }
         log.info("Pass 2/3: routing the global rows");
         scan(GLOBAL, plan.global, this::routeGlobal);
         flushMultiStudyIds();
@@ -142,14 +178,18 @@ final class AdaptationEngine {
     // ------------------------------------------------------------------------------------------------ reading
 
     private void scan(String what, ManifestRow row, Handler handler) throws IOException {
-        String uri = AllConceptsManifestReader.resolve(manifestUri, row.s3Uri());
+        scan(what, AllConceptsManifestReader.resolve(manifestUri, row.s3Uri()), row.versionId(), row.md5(), handler);
+    }
+
+    /** Reads {@code versionId} of {@code uri}; when {@code expectedMd5} is not null the file must have it. */
+    private void scan(String what, String uri, String versionId, String expectedMd5, Handler handler) throws IOException {
         MessageDigest md5;
         try {
             md5 = MessageDigest.getInstance("MD5");
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("MD5 unavailable", e);
         }
-        try (InputStream raw = source.open(uri, row.versionId());
+        try (InputStream raw = source.open(uri, versionId);
              DigestInputStream in = new DigestInputStream(raw, md5);
              CsvRecordReader reader = new CsvRecordReader(in)) {
             boolean first = true;
@@ -161,7 +201,7 @@ final class AdaptationEngine {
                     throw new DataException("INVALID_UTF8: " + what + " (" + uri + ") is not valid UTF-8");
                 } catch (IOException e) {
                     // the read itself failed (a dropped S3 connection): a read failure naming the object, not a scratch-disk one
-                    throw new InfrastructureException("READ_FAILED: " + what + " (" + uri + ", version " + row.versionId()
+                    throw new InfrastructureException("READ_FAILED: " + what + " (" + uri + ", version " + versionId
                             + ") could not be read to the end: " + e.getMessage(), e);
                 }
                 if (rec == null) {
@@ -171,13 +211,13 @@ final class AdaptationEngine {
                 first = false;
             }
         } catch (SdkException e) {
-            throw new InfrastructureException("READ_FAILED: " + what + " (" + uri + ", version " + row.versionId() + "): " + e.getMessage(), e);
+            throw new InfrastructureException("READ_FAILED: " + what + " (" + uri + ", version " + versionId + "): " + e.getMessage(), e);
         }
         String actual = HexFormat.of().formatHex(md5.digest());
         md5Seen.put(what, actual);
-        if (!actual.equalsIgnoreCase(row.md5())) {
-            throw new DataException(MD5_MISMATCH + ": " + what + " (" + uri + ", version " + row.versionId() + ") has md5 " + actual
-                    + " but the manifest says " + row.md5().toLowerCase());
+        if (expectedMd5 != null && !actual.equalsIgnoreCase(expectedMd5)) {
+            throw new DataException(MD5_MISMATCH + ": " + what + " (" + uri + ", version " + versionId + ") has md5 " + actual
+                    + " but the manifest says " + expectedMd5.toLowerCase());
         }
     }
 
@@ -274,7 +314,7 @@ final class AdaptationEngine {
                     }
                 }
             }
-            case IDS -> routeIdRow(patient);
+            case IDS -> routeIdRow(rec, patient);
             case NON_CANONICAL -> reject(GLOBAL, global, rec, AdapterRowCheck.NON_CANONICAL_PATH,
                     "a reserved global path written other than exactly (case matters)");
             default -> reject(GLOBAL, global, rec, UNKNOWN_GLOBAL_PATH, "not a global path the adapter knows: '"
@@ -282,7 +322,7 @@ final class AdaptationEngine {
         }
     }
 
-    private void routeIdRow(int patient) throws IOException {
+    private void routeIdRow(CsvRecordReader.Record rec, int patient) throws IOException {
         int[] all = index.partitionsOf(patient);
         int[] held = inScope(all);
         if (all == null) {
@@ -292,9 +332,20 @@ final class AdaptationEngine {
         } else if (index.studyCount(patient) == 1) {
             deliver(patient, check.outputLine(), held);
         } else {
+            int[] studies = null;
+            if (options.identityStudies() != null) {
+                studies = identityStudies.get(identityKey(check.segments()[0], patient, check.tval()));
+                if (studies == null) {
+                    reject(GLOBAL, global, rec, ID_ROW_NOT_IN_IDENTITY_STUDIES, "the identity report does not list this id row of a "
+                            + "patient in several studies, so its study is not known");
+                    return;
+                }
+            }
             noteTimestamp();
-            multiStudyIds.computeIfAbsent(patient, p -> new LinkedHashMap<>())
-                    .computeIfAbsent(check.outputLine(), l -> new int[1])[0]++;
+            int[] rowStudies = studies;
+            IdRow row = multiStudyIds.computeIfAbsent(patient, p -> new LinkedHashMap<>())
+                    .computeIfAbsent(check.outputLine(), l -> new IdRow(rowStudies));
+            row.count++;
             idRowsBuffered++;
         }
     }
@@ -302,6 +353,11 @@ final class AdaptationEngine {
     /** Writes one global row to each of {@code targets}: that many rows written, one fewer copy. */
     private void deliver(int patient, String line, int[] targets) throws IOException {
         noteTimestamp();
+        write(line, targets);
+    }
+
+    /** Writes {@code line} once to each of {@code targets} (at least one). */
+    private void write(String line, int[] targets) throws IOException {
         for (int t : targets) {
             out.write(plan.partitions.get(t).name(), line);
             globalRows[t]++;
@@ -311,20 +367,60 @@ final class AdaptationEngine {
     }
 
     /**
-     * After the whole global file: each multi-study patient's distinct id rows must have been seen once per study;
-     * then each is written once to every partition the patient holds.
+     * After the whole global file: each multi-study patient's distinct id rows are written once to the partitions they
+     * apply to. With the identity report those are the partitions of the studies it lists for the row; without it every
+     * partition the patient holds, which is only right when the row occurred once per study (else the run stops).
      */
     private void flushMultiStudyIds() throws IOException {
+        boolean byStudy = options.identityStudies() != null;
+        if (!byStudy) {
+            checkPatientLevel();
+        }
+        for (Map.Entry<Integer, LinkedHashMap<String, IdRow>> patientRows : multiStudyIds.entrySet()) {
+            int patient = patientRows.getKey();
+            int[] held = inScope(index.partitionsOf(patient));
+            int k = index.studyCount(patient);
+            for (Map.Entry<String, IdRow> e : patientRows.getValue().entrySet()) {
+                IdRow row = e.getValue();
+                int[] targets = byStudy ? partitionsOfStudies(held, row.studies) : held;
+                if (targets.length == 0) {
+                    boolean leftOut = false;
+                    for (int s : row.studies) {
+                        leftOut |= s >= plan.studiesInScope;
+                    }
+                    if (leftOut) {
+                        global.excludedStudy += row.count;
+                    } else {
+                        global.studyNotHeld += row.count;
+                    }
+                    continue;
+                }
+                write(e.getKey(), targets);
+                if (byStudy) {
+                    global.duplicates += row.count - 1;
+                } else {
+                    idRowsCopiedWithoutReport++;
+                    int extra = Math.max(0, row.count - k);
+                    global.duplicates += extra;
+                    global.merged += row.count - 1 - extra;
+                }
+            }
+        }
+        multiStudyIds.clear();
+    }
+
+    /** Without the identity report: every id row of a patient in k studies must have been read k times, else it is study-specific. */
+    private void checkPatientLevel() {
         List<String> examples = new ArrayList<>();
         long violations = 0;
-        for (Map.Entry<Integer, LinkedHashMap<String, int[]>> e : multiStudyIds.entrySet()) {
+        for (Map.Entry<Integer, LinkedHashMap<String, IdRow>> e : multiStudyIds.entrySet()) {
             int k = index.studyCount(e.getKey());
-            for (Map.Entry<String, int[]> row : e.getValue().entrySet()) {
-                if (row.getValue()[0] < k) {
+            for (Map.Entry<String, IdRow> row : e.getValue().entrySet()) {
+                if (row.getValue().count < k) {
                     violations++;
                     if (examples.size() < EXAMPLES) {
                         examples.add("patient " + e.getKey() + " is in " + k + " studies but an id row under "
-                                + rowPath(row.getKey()) + " occurs " + row.getValue()[0] + " time(s)");
+                                + rowPath(row.getKey()) + " occurs " + row.getValue().count + " time(s)");
                     }
                 }
             }
@@ -332,25 +428,95 @@ final class AdaptationEngine {
         if (violations > 0) {
             throw new DataException(ID_ROWS_NOT_PATIENT_LEVEL + ": " + violations + " source-id row(s) of patients in several studies "
                     + "do not occur once per study, so the ids are study-specific and copying them to every partition would "
-                    + "attribute them to the wrong study. First: " + examples);
+                    + "attribute them to the wrong study. Give --identity-studies (the generator's "
+                    + "global_allconcepts_identity_studies.csv) to route each row to its own studies. First: " + examples);
         }
-        for (Map.Entry<Integer, LinkedHashMap<String, int[]>> e : multiStudyIds.entrySet()) {
-            int patient = e.getKey();
-            int[] held = inScope(index.partitionsOf(patient));
-            int k = index.studyCount(patient);
-            for (Map.Entry<String, int[]> row : e.getValue().entrySet()) {
-                for (int t : held) {
-                    out.write(plan.partitions.get(t).name(), row.getKey());
-                    globalRows[t]++;
-                        }
-                global.written += held.length;
-                global.copies += held.length - 1;
-                int extra = Math.max(0, row.getValue()[0] - k);
-                global.duplicates += extra;
-                global.merged += row.getValue()[0] - 1 - extra;
+    }
+
+    /** The partitions among {@code held} that belong to one of {@code studies} (study indexes). */
+    private int[] partitionsOfStudies(int[] held, int[] studies) {
+        int n = 0;
+        int[] out = new int[held.length];
+        for (int p : held) {
+            int study = plan.partitions.get(p).studyIndex();
+            for (int s : studies) {
+                if (s == study) {
+                    out[n++] = p;
+                    break;
+                }
             }
         }
-        multiStudyIds.clear();
+        return java.util.Arrays.copyOf(out, n);
+    }
+
+    // ------------------------------------------------------------------------------------------------ identity report
+
+    /**
+     * Reads {@code --identity-studies}: {@code concept,hpds_id,value,study_count,study_ids} (study ids joined with
+     * {@code ;}, no study listed twice), the generator's record of which studies each source-id row applies to. Only the
+     * rows of patients in several studies are kept: a patient in one study needs no lookup. A report that is not in this
+     * form is a {@link DataException}; the routing of every multi-study id row depends on it.
+     */
+    private void readIdentityStudies() throws IOException {
+        scan("identity-studies", options.identityStudies(), identityStudiesVersionId, null, (rec, first) -> {
+            if (rec.blank()) {
+                return;
+            }
+            if (first) {
+                if (rec.malformed() || !String.join(",", rec.fields()).equals(IDENTITY_STUDIES_HEADER)) {
+                    throw new DataException(IDENTITY_STUDIES_FORMAT + ": the header must be " + IDENTITY_STUDIES_HEADER);
+                }
+                return;
+            }
+            if (rec.malformed() || rec.fields().size() != 5) {
+                throw identityFormat(rec, "not a row of 5 fields");
+            }
+            List<String> f = rec.fields();
+            String concept = f.get(0);
+            if (concept.length() < 3 || !(concept.charAt(0) == 'µ' || concept.charAt(0) == '\\')
+                    || concept.charAt(concept.length() - 1) != concept.charAt(0)) {
+                throw identityFormat(rec, "the concept is not a wrapped path");
+            }
+            int patient;
+            int count;
+            try {
+                patient = Integer.parseInt(f.get(1));
+                count = Integer.parseInt(f.get(3));
+            } catch (NumberFormatException e) {
+                throw identityFormat(rec, "hpds_id and study_count must be whole numbers");
+            }
+            String[] ids = f.get(4).split(";", -1);
+            if (count < 1 || ids.length != count || f.get(4).isEmpty()) {
+                throw identityFormat(rec, "study_count does not match the studies listed in study_ids");
+            }
+            identityRowsRead++;
+            if (index.studyCount(patient) < 2) {
+                return;
+            }
+            int[] studies = studySets.computeIfAbsent(f.get(4), k -> {
+                int[] idx = new int[ids.length];
+                int n = 0;
+                for (String id : ids) {
+                    Integer s = plan.studyIndex.get(id);
+                    if (s != null) {
+                        idx[n++] = s;
+                    }
+                }
+                return java.util.Arrays.copyOf(idx, n);
+            });
+            if (identityStudies.putIfAbsent(identityKey(concept.substring(1, concept.length() - 1), patient, f.get(2)), studies) == null) {
+                identityRowsKept++;
+            }
+        });
+        identityStudiesMd5 = md5Seen.get("identity-studies");
+    }
+
+    private static DataException identityFormat(CsvRecordReader.Record rec, String why) {
+        return new DataException(IDENTITY_STUDIES_FORMAT + ": record " + rec.number() + " of the identity report is " + why);
+    }
+
+    private static String identityKey(String concept, int patient, String value) {
+        return concept + '\u0001' + patient + '\u0001' + value;
     }
 
     /** The in-scope partitions among {@code held} (the patient index also holds the left-out ones). */
@@ -529,6 +695,28 @@ final class AdaptationEngine {
             n += t.foreignStudy;
         }
         return n;
+    }
+
+    /** True when the identity report was given and read. */
+    boolean identityStudiesGiven() {
+        return options.identityStudies() != null;
+    }
+
+    String identityStudiesUri() {
+        return options.identityStudies();
+    }
+
+    /**
+     * Set when the id rows of patients in several studies were copied to every partition the patient holds because no
+     * identity report was given; null otherwise.
+     */
+    String identityNote() {
+        if (identityStudiesGiven() || idRowsCopiedWithoutReport == 0) {
+            return null;
+        }
+        return idRowsCopiedWithoutReport + " source-id row(s) of patients in several studies were copied to every partition the patient "
+                + "holds, because no --identity-studies report was given; each is in the partitions of studies it may not belong to "
+                + "unless the ids are patient-level";
     }
 
     long totalCopies() {

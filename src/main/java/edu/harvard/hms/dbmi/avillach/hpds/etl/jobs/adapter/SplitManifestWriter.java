@@ -63,6 +63,21 @@ final class SplitManifestWriter {
         ts.put("writtenEmptyBecauseZero", e.timestampsBlanked);
         m.put("timestamps", ts);
         m.put("rejectExamples", e.rejectExamples);
+        Map<String, Object> identity = new LinkedHashMap<>();
+        identity.put("given", e.identityStudiesGiven());
+        if (e.identityStudiesGiven()) {
+            identity.put("uri", e.identityStudiesUri());
+            identity.put("versionId", e.identityStudiesVersionId);
+            identity.put("md5", e.identityStudiesMd5);
+            identity.put("rowsRead", e.identityRowsRead);
+            identity.put("rowsOfMultiStudyPatients", e.identityRowsKept);
+        }
+        identity.put("multiStudyIdRouting", e.identityStudiesGiven() ? "by-study-ids" : "copy-to-every-partition");
+        if (!e.identityStudiesGiven()) {
+            identity.put("idRowsCopiedWithoutReport", e.idRowsCopiedWithoutReport);
+        }
+        identity.put("warning", e.identityNote());
+        m.put("identityStudies", identity);
         Map<String, Object> g = new LinkedHashMap<>();
         g.put("uri", e.plan().global.s3Uri());
         g.put("versionId", e.plan().global.versionId());
@@ -140,6 +155,13 @@ final class SplitManifestWriter {
         m.put("patientsWithConsents", e.index.patients());
         m.put("consentCodesSeen", new ArrayList<>(e.plan().codesSeen));
         m.put("warnings", meta.warnings());
+        if (e.identityStudiesGiven()) {
+            Map<String, Object> id = new LinkedHashMap<>();
+            id.put("uri", e.identityStudiesUri());
+            id.put("versionId", e.identityStudiesVersionId);
+            id.put("md5", e.identityStudiesMd5);
+            m.put("identityStudies", id);
+        }
         return m;
     }
 

@@ -19,9 +19,11 @@ import java.util.TreeSet;
  *                         warning instead of rejected (it is never written either way)
  * @param dropUnmatchedConsentRows {@code --unmatched-consent-rows=drop}: a global {@code _consents} row naming no manifest
  *                         partition is dropped with a warning instead of rejected
+ * @param identityStudies  {@code --identity-studies}: the generator's {@code global_allconcepts_identity_studies.csv}, which
+ *                         names the studies each source-id row applies to; null when not given
  */
 record AdapterOptions(Set<String> studies, double maxRejectFraction, Set<String> allowCodes, boolean refuseMultiStudy,
-                      boolean dropForeignStudyRows, boolean dropUnmatchedConsentRows) {
+                      boolean dropForeignStudyRows, boolean dropUnmatchedConsentRows, String identityStudies) {
 
     static AdapterOptions parse(JobContext ctx, ValidationReport report) {
         Set<String> studies = list(ctx, "studies", AllConceptsManifestReader.STUDY_TOKEN.pattern(), report, "BAD_STUDY_ID");
@@ -56,7 +58,8 @@ record AdapterOptions(Set<String> studies, double maxRejectFraction, Set<String>
             report.error("BAD_ZERO_TIMESTAMPS", "zero-timestamps must be 'blank' (the only supported value; it is a parameter so the "
                     + "choice shows in the logs), got: '" + zero + "'", "--zero-timestamps");
         }
-        return new AdapterOptions(studies, fraction, codes, refuse, dropForeign, dropConsents);
+        String identity = ctx.get("identity-studies", "").trim();
+        return new AdapterOptions(studies, fraction, codes, refuse, dropForeign, dropConsents, identity.isEmpty() ? null : identity);
     }
 
     /** {@code reject} (default) or {@code drop}; true for drop. */

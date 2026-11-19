@@ -17,6 +17,8 @@
 //   --max-reject-fraction share of input rows that may be rejected (default 0)
 //   --allow-consent-codes consent codes accepted although they are not positive integers
 //   --multi-study-ids     copy (default) | refuse
+//   --identity-studies    optional: global_allconcepts_identity_studies.csv of the generator (s3://, versioned bucket); with it
+//                         each source-id row of a patient in several studies goes to the partitions of its own studies
 //   --foreign-study-rows  reject (default) | drop: STOPGAP, a data row under another study's tree is dropped with a warning
 //                         instead of rejected (never loaded either way)
 //   --unmatched-consent-rows  reject (default) | drop: STOPGAP, a global _consents row naming no manifest partition
@@ -64,8 +66,10 @@ pipeline {
                description: '--max-reject-fraction: share (0-1) of the input rows that may be rejected before the run fails.')
         string(name: 'ALLOW_CONSENT_CODES', defaultValue: '',
                description: '--allow-consent-codes: comma-separated consent codes accepted although they are not positive integers (for example 0,public).')
+        string(name: 'IDENTITY_STUDIES', defaultValue: '',
+               description: 'Optional. --identity-studies: s3:// URI of the generator\'s global_allconcepts_identity_studies.csv (versioned bucket), which names the studies of each source-id row. Without it the ids of a patient in several studies are copied to every partition the patient holds, which stops the run unless they were written once per study.')
         choice(name: 'MULTI_STUDY_IDS', choices: ['copy', 'refuse'],
-               description: '--multi-study-ids: copy source ids of patients in several studies to every partition they hold (when patient-level), or refuse such patients.')
+               description: '--multi-study-ids: copy source ids of patients in several studies to the partitions of their studies (IDENTITY_STUDIES) or, without it, to every partition they hold (when patient-level), or refuse such patients.')
         choice(name: 'FOREIGN_STUDY_ROWS', choices: ['reject', 'drop'],
                description: '--foreign-study-rows: what to do with a data row whose first node is another study than its partition (the generator selects rows by participant, not by study, so a participant in two studies drags the other study\'s rows in). reject: counted as STUDY_PARTITION_MISMATCH and fails the run unless MAX_REJECT_FRACTION allows it. drop: a STOPGAP, counted as dropped with a warning per partition (UNSTABLE build). Either way the rows are NEVER loaded.')
         choice(name: 'UNMATCHED_CONSENT_ROWS', choices: ['reject', 'drop'],
@@ -98,6 +102,7 @@ pipeline {
         TF_VAR_max_reject_fraction       = "${params.MAX_REJECT_FRACTION.trim()}"
         TF_VAR_allow_consent_codes       = "${params.ALLOW_CONSENT_CODES.trim()}"
         TF_VAR_multi_study_ids           = "${params.MULTI_STUDY_IDS}"
+        TF_VAR_identity_studies          = "${params.IDENTITY_STUDIES.trim()}"
         TF_VAR_foreign_study_rows        = "${params.FOREIGN_STUDY_ROWS}"
         TF_VAR_unmatched_consent_rows    = "${params.UNMATCHED_CONSENT_ROWS}"
         TF_VAR_instance_type             = "${params.INSTANCE_TYPE.trim()}"

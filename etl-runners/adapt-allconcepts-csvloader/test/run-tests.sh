@@ -304,6 +304,26 @@ test_preflight_refuses_a_root_volume_that_is_too_small_and_counts_only_the_selec
     expect_rc 1
 }
 
+test_preflight_checks_the_identity_report_when_one_is_given() {
+    given_manifest
+    echo "concept,hpds_id,value,study_count,study_ids" >"$STUB_S3/bkt/data/identity.csv"
+    RC=0
+    OUT_TEXT=$(cd "$RUNNER" && TF_VAR_manifest_uri=s3://bkt/data/allConcepts_manifest.csv TF_VAR_output_uri=s3://bkt/data/out/ \
+        TF_VAR_identity_studies=s3://bkt/data/identity.csv ./preflight.sh 2>&1) || RC=$?
+    expect_rc 0
+    expect_out "identity report exists: s3://bkt/data/identity.csv"
+    RC=0
+    OUT_TEXT=$(cd "$RUNNER" && TF_VAR_manifest_uri=s3://bkt/data/allConcepts_manifest.csv TF_VAR_output_uri=s3://bkt/data/out/ \
+        TF_VAR_identity_studies=s3://bkt/data/absent.csv ./preflight.sh 2>&1) || RC=$?
+    expect_rc 1
+    expect_out "[FAIL] identity report exists"
+    RC=0
+    OUT_TEXT=$(cd "$RUNNER" && TF_VAR_manifest_uri=s3://bkt/data/allConcepts_manifest.csv TF_VAR_output_uri=s3://bkt/data/out/ \
+        TF_VAR_identity_studies=/tmp/identity.csv ./preflight.sh 2>&1) || RC=$?
+    expect_rc 1
+    expect_out "IDENTITY_STUDIES must be an s3:// URI"
+}
+
 test_preflight_refuses_an_output_under_the_legacy_bucket_prefix() {
     given_manifest
     preflight s3://bkt/data/allConcepts_manifest.csv s3://bdc-etl-data-d0d6191/avillach-73-bdcatalyst-etl/general/adapted/
@@ -411,7 +431,7 @@ test_validate_fails_when_no_report_was_written() {
 
 test_tfvars_pin_nothing_that_jenkins_sets_as_a_tf_var() {
     local v
-    for v in instance_type root_volume_size manifest_uri output_uri studies max_reject_fraction allow_consent_codes multi_study_ids foreign_study_rows unmatched_consent_rows \
+    for v in instance_type root_volume_size manifest_uri output_uri studies max_reject_fraction allow_consent_codes identity_studies multi_study_ids foreign_study_rows unmatched_consent_rows \
         run_id name_suffix image_tar; do
         if grep -hE "^[[:space:]]*${v}[[:space:]]*=" "$RUNNER"/terraform/*.tfvars; then
             fail "$v is set in a .tfvars; a -var-file value would outrank the TF_VAR_$v Jenkins sets"
@@ -429,6 +449,13 @@ test_the_two_stopgap_choices_reach_the_job_through_jenkins_and_terraform() {
         grep -q "variable \"$2\"" "$RUNNER/terraform/variables.tf" || fail "variables.tf lacks $2"
         grep -qE "^[[:space:]]*$2 +=.*var\.$2" "$RUNNER/terraform/main.tf" || fail "main.tf passes no job param $2"
     done
+}
+
+test_the_identity_report_reaches_the_job_through_jenkins_and_terraform() {
+    grep -qE "string\(name: 'IDENTITY_STUDIES'" "$RUNNER/Jenkinsfile" || fail "Jenkinsfile lacks the IDENTITY_STUDIES parameter"
+    grep -qE "TF_VAR_identity_studies +=.*params\.IDENTITY_STUDIES" "$RUNNER/Jenkinsfile" || fail "Jenkinsfile does not set TF_VAR_identity_studies"
+    grep -q 'variable "identity_studies"' "$RUNNER/terraform/variables.tf" || fail "variables.tf lacks identity_studies"
+    grep -qE "identity_studies *= *var\.identity_studies" "$RUNNER/terraform/main.tf" || fail "main.tf passes no job param identity_studies"
 }
 
 test_the_job_refuses_a_bad_stopgap_value_with_exit_2() {

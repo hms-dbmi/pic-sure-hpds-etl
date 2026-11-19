@@ -406,6 +406,208 @@ class AdaptAllConceptsForCsvLoaderJobTest {
         assertThat(r.at("/multiStudyPatients").asInt()).isEqualTo(1);
     }
 
+    // ------------------------------------------------------------------------------------------------ identity report
+
+    private static final String SUBJ = "µ_source_subject_idµ";
+    private static final String SAMP = "µ_source_sample_idµ";
+    private static final String IDENTITY = BASE + "identity.csv";
+    private static final String IDENTITY_HEADER = "concept,hpds_id,value,study_count,study_ids";
+
+    private static String idRow(String concept, int patient, String value, String studies) {
+        return "\"" + concept + "\"," + patient + ",\"" + value + "\"," + studies.split(";").length + ",\"" + studies + "\"";
+    }
+
+    private String identity(String... rows) {
+        return src.put(IDENTITY, IDENTITY_HEADER + "\n" + String.join("\n", rows) + "\n");
+    }
+
+    /** Patient 1 in phs000000.c1 and phs999999.c1; each id row written once, as the current generator does. */
+    private void idsWrittenOnce() {
+        file("global", "global.csv", lines(
+                q(1, SAMP, "", "S0", 0), q(1, SUBJ, "", "SUBJ", 0), q(1, SAMP, "", "S9", 0),
+                q(1, C, "", "phs000000.c1", 0), q(1, C, "", "phs999999.c1", 0),
+                q(2, C, "", "phs000000.c1", 0), q(2, SUBJ, "", "ONLY0", 0)));
+        file("phs000000.c1", "c1.csv", lines(q(1, AGE0, "40", "", 0), q(2, AGE0, "41", "", 0)));
+        file("phs999999.c1", "d1.csv", lines(q(1, AGE9, "41", "", 0)));
+        publishManifest();
+    }
+
+    @Test
+    void with_the_identity_report_each_id_row_goes_only_to_the_partitions_of_its_studies() throws IOException {
+        idsWrittenOnce();
+        String version = identity(idRow(SAMP, 1, "S0", "phs000000"), idRow(SUBJ, 1, "SUBJ", "phs000000;phs999999"),
+                idRow(SAMP, 1, "S9", "phs999999"));
+
+        Outcome o = run("identity-studies", IDENTITY);
+
+        assertThat(o.exit()).as(o.message()).isZero();
+        assertThat(AdapterTestSupport.outputRows(out)).filteredOn(r -> r.contains("S0")).containsExactly(q("phs000000.c1", 1, SAMP, "", "S0", ""));
+        assertThat(AdapterTestSupport.outputRows(out)).filteredOn(r -> r.contains("S9")).containsExactly(q("phs999999.c1", 1, SAMP, "", "S9", ""));
+        assertThat(AdapterTestSupport.outputRows(out)).filteredOn(r -> r.contains("\"SUBJ\"")).hasSize(2);
+        // patient 2 is in one study: its id row needs no line of the report
+        assertThat(AdapterTestSupport.outputRows(out)).contains(q("phs000000.c1", 2, SUBJ, "", "ONLY0", ""));
+        JsonNode r = AdapterTestSupport.json(out.resolve("report.json"));
+        assertThat(r.at("/rows/balanced").asBoolean()).isTrue();
+        assertThat(r.at("/rows/globalCopies").asInt()).isEqualTo(1);
+        assertThat(r.at("/identityStudies/versionId").asText()).isEqualTo(version);
+        assertThat(r.at("/identityStudies/md5").asText()).isEqualTo(InMemoryVersionedObjectSource.md5(
+                IDENTITY_HEADER + "\n" + String.join("\n", idRow(SAMP, 1, "S0", "phs000000"), idRow(SUBJ, 1, "SUBJ", "phs000000;phs999999"),
+                        idRow(SAMP, 1, "S9", "phs999999")) + "\n"));
+        assertThat(r.at("/identityStudies/rowsRead").asInt()).isEqualTo(3);
+        assertThat(r.at("/identityStudies/rowsOfMultiStudyPatients").asInt()).isEqualTo(3);
+        assertThat(o.warnings()).noneMatch(w -> w.contains("identity-studies"));
+    }
+
+    @Test
+    void the_same_input_without_the_identity_report_stops_because_the_ids_are_not_once_per_study() throws IOException {
+        idsWrittenOnce();
+
+        Outcome o = run();
+
+        assertThat(o.exit()).isEqualTo(3);
+        assertThat(o.message()).contains("ID_ROWS_NOT_PATIENT_LEVEL");
+    }
+
+    @Test
+    void an_id_row_of_a_multi_study_patient_that_the_report_does_not_list_is_rejected_and_never_written() throws IOException {
+        idsWrittenOnce();
+        identity(idRow(SAMP, 1, "S0", "phs000000"), idRow(SUBJ, 1, "SUBJ", "phs000000;phs999999"));
+
+        Outcome strict = run("identity-studies", IDENTITY);
+        assertThat(strict.exit()).isEqualTo(3);
+        assertThat(strict.message()).contains("REJECT_FRACTION_EXCEEDED").contains("ID_ROW_NOT_IN_IDENTITY_STUDIES=1");
+
+        Outcome o = run("identity-studies", IDENTITY, "max-reject-fraction", "0.5");
+        assertThat(o.exit()).as(o.message()).isZero();
+        assertThat(AdapterTestSupport.outputRows(out)).noneMatch(r -> r.contains("S9"));
+        JsonNode r = AdapterTestSupport.json(out.resolve("report.json"));
+        assertThat(r.at("/rejects/byCode/ID_ROW_NOT_IN_IDENTITY_STUDIES").asInt()).isEqualTo(1);
+        assertThat(r.at("/rows/balanced").asBoolean()).isTrue();
+    }
+
+    @Test
+    void a_repeated_id_row_is_a_duplicate_when_the_report_says_it_is_written_once() throws IOException {
+        file("global", "global.csv", lines(
+                q(1, C, "", "phs000000.c1", 0), q(1, C, "", "phs999999.c1", 0),
+                q(1, SUBJ, "", "SUBJ", 0), q(1, SUBJ, "", "SUBJ", 0), q(1, SUBJ, "", "SUBJ", 0)));
+        file("phs000000.c1", "c1.csv", lines(q(1, AGE0, "40", "", 0)));
+        file("phs999999.c1", "d1.csv", lines(q(1, AGE9, "41", "", 0)));
+        publishManifest();
+        identity(idRow(SUBJ, 1, "SUBJ", "phs000000"));
+
+        Outcome o = run("identity-studies", IDENTITY);
+
+        assertThat(o.exit()).as(o.message()).isZero();
+        assertThat(AdapterTestSupport.outputRows(out)).filteredOn(r -> r.contains(SUBJ)).containsExactly(q("phs000000.c1", 1, SUBJ, "", "SUBJ", ""));
+        JsonNode r = AdapterTestSupport.json(out.resolve("report.json"));
+        assertThat(r.at("/droppedDetail/duplicateIdRows").asInt()).isEqualTo(2);
+        assertThat(r.at("/droppedDetail/mergedIdRows").asInt()).isZero();
+        assertThat(r.at("/rows/balanced").asBoolean()).isTrue();
+        assertThat(o.warnings()).anyMatch(w -> w.contains("occur more often than once per study"));
+    }
+
+    @Test
+    void a_study_the_report_lists_but_the_patient_does_not_hold_or_that_studies_left_out_drops_the_row() throws IOException {
+        idsWrittenOnce();
+        identity(idRow(SAMP, 1, "S0", "phs123456"), idRow(SUBJ, 1, "SUBJ", "phs000000;phs999999"), idRow(SAMP, 1, "S9", "phs999999"));
+
+        Outcome o = run("identity-studies", IDENTITY);
+        assertThat(o.exit()).as(o.message()).isZero();
+        assertThat(AdapterTestSupport.outputRows(out)).noneMatch(r -> r.contains("\"S0\""));
+        JsonNode r = AdapterTestSupport.json(out.resolve("report.json"));
+        assertThat(r.at("/droppedDetail/studyNotHeld").asInt()).isEqualTo(1);
+        assertThat(r.at("/rows/balanced").asBoolean()).isTrue();
+
+        Path again = tmp.resolve("again");
+        Outcome one = AdapterTestSupport.run(job, tmp.resolve("reports2"), Map.of("manifest", MANIFEST, "output", again.toString(),
+                "identity-studies", IDENTITY, "studies", "phs000000"));
+        assertThat(one.exit()).as(one.message()).isZero();
+        assertThat(AdapterTestSupport.outputRows(again)).noneMatch(x -> x.contains("\"S9\""));
+        assertThat(AdapterTestSupport.json(again.resolve("report.json")).at("/droppedDetail/excludedStudy").asInt()).isPositive();
+        assertThat(AdapterTestSupport.json(again.resolve("report.json")).at("/rows/balanced").asBoolean()).isTrue();
+    }
+
+    @Test
+    void the_identity_report_is_read_by_the_version_pinned_at_the_start_and_must_not_move() throws IOException {
+        idsWrittenOnce();
+        identity(idRow(SAMP, 1, "S0", "phs000000"), idRow(SUBJ, 1, "SUBJ", "phs000000;phs999999"), idRow(SAMP, 1, "S9", "phs999999"));
+        src.beforeOpen = opened -> {
+            if (opened.startsWith(IDENTITY)) {
+                src.put(IDENTITY, IDENTITY_HEADER + "\n");
+            }
+        };
+
+        Outcome o = run("identity-studies", IDENTITY);
+
+        assertThat(src.opened).contains(IDENTITY + "#v1");
+        assertThat(o.exit()).isEqualTo(3);
+        assertThat(o.message()).contains("IDENTITY_STUDIES_CHANGED").contains("v1").contains("v2");
+        assertThat(outputIsEmpty()).isTrue();
+    }
+
+    @Test
+    void an_identity_report_that_is_missing_or_not_in_the_documented_form_stops_the_run() throws IOException {
+        idsWrittenOnce();
+
+        Outcome missing = run("identity-studies", IDENTITY);
+        assertThat(missing.exit()).isEqualTo(5);
+        assertThat(missing.message()).contains("identity report does not exist");
+
+        src.put(IDENTITY, "concept,hpds_id,value\n");
+        Outcome header = run("identity-studies", IDENTITY);
+        assertThat(header.exit()).isEqualTo(3);
+        assertThat(header.message()).contains("IDENTITY_STUDIES_FORMAT").contains("header");
+
+        src.put(IDENTITY, IDENTITY_HEADER + "\n\"" + SUBJ + "\",1,\"SUBJ\",3,\"phs000000;phs999999\"\n");
+        Outcome count = run("identity-studies", IDENTITY);
+        assertThat(count.exit()).isEqualTo(3);
+        assertThat(count.message()).contains("IDENTITY_STUDIES_FORMAT").contains("study_count");
+
+        src.put(IDENTITY, IDENTITY_HEADER + "\n\"x\",one,\"SUBJ\",1,\"phs000000\"\n");
+        assertThat(run("identity-studies", IDENTITY).message()).contains("IDENTITY_STUDIES_FORMAT");
+        assertThat(outputIsEmpty()).isTrue();
+    }
+
+    @Test
+    void without_the_identity_report_copying_patient_level_ids_is_reported_as_a_warning() throws IOException {
+        String subj = "µ_source_subject_idµ";
+        file("global", "global.csv", lines(
+                q(1, C, "", "phs000000.c1", 0), q(1, subj, "", "A", 0),
+                q(1, C, "", "phs999999.c1", 0), q(1, subj, "", "A", 0)));
+        file("phs000000.c1", "c1.csv", lines(q(1, AGE0, "40", "", 0)));
+        file("phs999999.c1", "d1.csv", lines(q(1, AGE9, "41", "", 0)));
+        publishManifest();
+
+        Outcome o = run();
+
+        assertThat(o.exit()).as(o.message()).isZero();
+        assertThat(o.warnings()).anyMatch(w -> w.startsWith("1 source-id row(s) of patients in several studies were copied to every partition")
+                && w.contains("no --identity-studies report was given"));
+        JsonNode id = AdapterTestSupport.json(out.resolve("report.json")).get("identityStudies");
+        assertThat(id.get("given").asBoolean()).isFalse();
+        assertThat(id.get("multiStudyIdRouting").asText()).isEqualTo("copy-to-every-partition");
+        assertThat(id.get("idRowsCopiedWithoutReport").asInt()).isEqualTo(1);
+        assertThat(id.get("warning").asText()).contains("no --identity-studies report was given");
+        // and with the report given the copy note is gone (the id row that was written once per study is now a repeat, merged)
+        Path again = tmp.resolve("again");
+        identity(idRow(subj, 1, "A", "phs000000;phs999999"));
+        Outcome with = AdapterTestSupport.run(job, tmp.resolve("reports2"), Map.of("manifest", MANIFEST, "output", again.toString(),
+                "identity-studies", IDENTITY));
+        assertThat(with.exit()).as(with.message()).isZero();
+        assertThat(with.warnings()).noneMatch(w -> w.contains("--identity-studies"));
+    }
+
+    @Test
+    void refuse_still_stops_on_a_patient_in_two_studies_when_the_report_is_given() throws IOException {
+        idsWrittenOnce();
+        identity(idRow(SUBJ, 1, "SUBJ", "phs000000;phs999999"));
+
+        Outcome o = run("identity-studies", IDENTITY, "multi-study-ids", "refuse");
+
+        assertThat(o.exit()).isEqualTo(3);
+        assertThat(o.message()).contains("MULTI_STUDY_PATIENTS");
+    }
+
     @Test
     void a_file_that_is_not_utf8_fails_as_a_data_error() throws IOException {
         // a source that serves invalid UTF-8 for c1.csv (a String cannot hold it)
