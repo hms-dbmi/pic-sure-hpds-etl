@@ -114,6 +114,17 @@ variable "allow_consent_codes" {
   description = "--allow-consent-codes: comma-separated consent codes accepted although they are not positive integers"
 }
 
+variable "global_mode" {
+  type        = string
+  default     = "both"
+  description = "--global-mode: split | global | both. Where the rows of the global file go: the study partitions, one partition named global, or both."
+
+  validation {
+    condition     = contains(["split", "global", "both"], var.global_mode)
+    error_message = "global_mode must be 'split', 'global' or 'both'."
+  }
+}
+
 variable "identity_studies" {
   type        = string
   default     = ""

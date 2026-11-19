@@ -17,6 +17,10 @@
 //   --max-reject-fraction share of input rows that may be rejected (default 0)
 //   --allow-consent-codes consent codes accepted although they are not positive integers
 //   --multi-study-ids     copy (default) | refuse
+//   --global-mode         both (default) | split | global: where the rows of the global file go. split: into the study
+//                         partitions of their patients (the layout before the mode existed); global: into one partition named
+//                         global only, the study partitions hold their data rows; both: both. A partition global is a different
+//                         kind of partition (split_manifest.json kind: global); see docs/ADAPT_ALLCONCEPTS_CSVLOADER.md
 //   --identity-studies    optional: global_allconcepts_identity_studies.csv of the generator (s3://, versioned bucket); with it
 //                         each source-id row of a patient in several studies goes to the partitions of its own studies
 //   --foreign-study-rows  reject (default) | drop: STOPGAP, a data row under another study's tree is dropped with a warning
@@ -25,7 +29,7 @@
 //                         (for example consent code 0) is dropped with a warning instead of rejected
 //
 // Outputs (under OUTPUT, split_manifest.json last)
-//   <partition>-allConcepts.csv, split_manifest.json, report.json, rejects/<partition>.csv when any
+//   <partition>-allConcepts.csv, global-allConcepts.csv unless GLOBAL_MODE=split, split_manifest.json, report.json, rejects/<partition>.csv when any
 //   adapt-allconcepts-csvloader-<runId>.json (the JobResult) in the reports
 //   A failed run leaves OUTPUT empty and its report in the reports.
 //
@@ -37,7 +41,7 @@
 //
 // Runner disk
 //   The output is built on the runner before anything is uploaded, so the root volume (ROOT_VOLUME_GB)
-//   must hold the whole output (pre-flight checks 2 x the in-scope input + 10 GiB). The default 500 GiB fits a proof
+//   must hold the whole output (pre-flight checks 2 x the in-scope input, plus one more copy of the global file unless GLOBAL_MODE=split, + 10 GiB). The default 500 GiB fits a proof
 //   of concept of a few partitions, not a full manifest; the gp3 throughput default (125 MiB/s) bounds a full run.
 // =============================================================================
 
@@ -66,6 +70,8 @@ pipeline {
                description: '--max-reject-fraction: share (0-1) of the input rows that may be rejected before the run fails.')
         string(name: 'ALLOW_CONSENT_CODES', defaultValue: '',
                description: '--allow-consent-codes: comma-separated consent codes accepted although they are not positive integers (for example 0,public).')
+        choice(name: 'GLOBAL_MODE', choices: ['both', 'split', 'global'],
+               description: '--global-mode: where the rows of the global file go. both (default): into the study partitions of their patients AND into one partition named global. split: only into the study partitions. global: only into the partition global (the study partitions then hold their data rows only). The pheno load must accept a partition of kind global (or skip it) before a both/global output is loaded.')
         string(name: 'IDENTITY_STUDIES', defaultValue: '',
                description: 'Optional. --identity-studies: s3:// URI of the generator\'s global_allconcepts_identity_studies.csv (versioned bucket), which names the studies of each source-id row. Without it the ids of a patient in several studies are copied to every partition the patient holds, which stops the run unless they were written once per study.')
         choice(name: 'MULTI_STUDY_IDS', choices: ['copy', 'refuse'],
@@ -103,6 +109,7 @@ pipeline {
         TF_VAR_allow_consent_codes       = "${params.ALLOW_CONSENT_CODES.trim()}"
         TF_VAR_multi_study_ids           = "${params.MULTI_STUDY_IDS}"
         TF_VAR_identity_studies          = "${params.IDENTITY_STUDIES.trim()}"
+        TF_VAR_global_mode               = "${params.GLOBAL_MODE}"
         TF_VAR_foreign_study_rows        = "${params.FOREIGN_STUDY_ROWS}"
         TF_VAR_unmatched_consent_rows    = "${params.UNMATCHED_CONSENT_ROWS}"
         TF_VAR_instance_type             = "${params.INSTANCE_TYPE.trim()}"

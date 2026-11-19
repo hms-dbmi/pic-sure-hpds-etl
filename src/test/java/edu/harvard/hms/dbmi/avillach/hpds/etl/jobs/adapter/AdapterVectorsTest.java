@@ -46,6 +46,7 @@ class AdapterVectorsTest {
         Map<String, String> params = new LinkedHashMap<>();
         params.put("manifest", inputs.resolve(manifest).toString());
         params.put("output", out.toString());
+        params.put("global-mode", "split"); // the layout these vectors were written for; AdapterGlobalModesTest runs the others
         params.putAll(extra);
         return AdapterTestSupport.run(job, tmp.resolve("reports-" + out.getFileName()), params);
     }
@@ -346,7 +347,7 @@ class AdapterVectorsTest {
 
     @Test
     void the_vectors_hold_only_the_placeholder_accessions() throws Exception {
-        for (String name : List.of("v1", "v2", "v3", "v4", "v5", "v6")) {
+        for (String name : List.of("v1", "v2", "v3", "v4", "v5", "v6", "v7")) {
             try (var files = Files.walk(vectorDir(name))) {
                 for (Path f : (Iterable<Path>) files.filter(Files::isRegularFile)::iterator) {
                     String text = Files.readString(f);

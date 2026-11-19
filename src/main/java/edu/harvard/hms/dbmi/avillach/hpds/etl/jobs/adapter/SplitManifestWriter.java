@@ -22,6 +22,11 @@ final class SplitManifestWriter {
 
     static final String SPLIT_MANIFEST = "split_manifest.json";
     static final String REPORT = "report.json";
+    /** The partition of the rows of every patient, written unless {@code --global-mode=split}. */
+    static final String GLOBAL_PARTITION = AdaptationEngine.GLOBAL;
+    static final String GLOBAL_FILE = GLOBAL_PARTITION + "-allConcepts.csv";
+    static final String KIND_STUDY = "study";
+    static final String KIND_GLOBAL = "global";
 
     private SplitManifestWriter() {
     }
@@ -42,14 +47,28 @@ final class SplitManifestWriter {
         for (PartitionSpec p : e.plan().partitions) {
             Map<String, Object> entry = new LinkedHashMap<>();
             entry.put("name", p.name());
-            entry.put("kind", "study");
+            entry.put("kind", KIND_STUDY);
             entry.put("file", p.file());
             entry.put("rows", e.rowsWritten(p));
             entry.put("patients", e.patientsOf(p));
             partitions.add(entry);
         }
+        if (meta.options().globalMode().toGlobalPartition()) {
+            partitions.add(globalEntry(e));
+        }
         m.put("partitions", partitions);
         return m;
+    }
+
+    /** The partition {@code global}: its name, kind, file, rows and the patients that have a row in it. */
+    private static Map<String, Object> globalEntry(AdaptationEngine e) {
+        Map<String, Object> entry = new LinkedHashMap<>();
+        entry.put("name", GLOBAL_PARTITION);
+        entry.put("kind", KIND_GLOBAL);
+        entry.put("file", GLOBAL_FILE);
+        entry.put("rows", e.globalPartitionRows);
+        entry.put("patients", e.patientsOfGlobalPartition());
+        return entry;
     }
 
     static Map<String, Object> report(RunMeta meta, AdaptationEngine e) {
@@ -65,15 +84,17 @@ final class SplitManifestWriter {
         m.put("rejectExamples", e.rejectExamples);
         Map<String, Object> identity = new LinkedHashMap<>();
         identity.put("given", e.identityStudiesGiven());
-        if (e.identityStudiesGiven()) {
+        identity.put("used", e.identityStudiesUsed());
+        if (e.identityStudiesUsed()) {
             identity.put("uri", e.identityStudiesUri());
             identity.put("versionId", e.identityStudiesVersionId);
             identity.put("md5", e.identityStudiesMd5);
             identity.put("rowsRead", e.identityRowsRead);
             identity.put("rowsOfMultiStudyPatients", e.identityRowsKept);
         }
-        identity.put("multiStudyIdRouting", e.identityStudiesGiven() ? "by-study-ids" : "copy-to-every-partition");
-        if (!e.identityStudiesGiven()) {
+        identity.put("multiStudyIdRouting", !e.globalMode().toStudyPartitions() ? "not-copied"
+                : e.identityStudiesUsed() ? "by-study-ids" : "copy-to-every-partition");
+        if (!e.identityStudiesUsed() && e.globalMode().toStudyPartitions()) {
             identity.put("idRowsCopiedWithoutReport", e.idRowsCopiedWithoutReport);
         }
         identity.put("warning", e.identityNote());
@@ -95,7 +116,7 @@ final class SplitManifestWriter {
             Tally t = e.parts[p.index()];
             Map<String, Object> entry = new LinkedHashMap<>();
             entry.put("name", p.name());
-            entry.put("kind", "study");
+            entry.put("kind", KIND_STUDY);
             entry.put("study", p.study());
             entry.put("consentCode", p.code());
             entry.put("file", p.file());
@@ -112,7 +133,15 @@ final class SplitManifestWriter {
             entry.put("balanced", t.balanced());
             partitions.add(entry);
         }
+        if (meta.options().globalMode().toGlobalPartition()) {
+            partitions.add(globalEntry(e));
+        }
         m.put("partitions", partitions);
+        Map<String, Object> gp = new LinkedHashMap<>();
+        gp.put("written", meta.options().globalMode().toGlobalPartition());
+        gp.put("rows", e.globalPartitionRows);
+        gp.put("patients", e.patientsOfGlobalPartition());
+        m.put("globalPartition", gp);
         return m;
     }
 
@@ -128,6 +157,7 @@ final class SplitManifestWriter {
         input.put("rowCount", meta.manifestRows());
         m.put("input", input);
         m.put("output", meta.output());
+        m.put("globals", meta.options().globalMode().text());
         Map<String, Object> opts = new LinkedHashMap<>();
         opts.put("studies", meta.options().studies());
         opts.put("maxRejectFraction", meta.options().maxRejectFraction());
@@ -155,7 +185,7 @@ final class SplitManifestWriter {
         m.put("patientsWithConsents", e.index.patients());
         m.put("consentCodesSeen", new ArrayList<>(e.plan().codesSeen));
         m.put("warnings", meta.warnings());
-        if (e.identityStudiesGiven()) {
+        if (e.identityStudiesUsed()) {
             Map<String, Object> id = new LinkedHashMap<>();
             id.put("uri", e.identityStudiesUri());
             id.put("versionId", e.identityStudiesVersionId);

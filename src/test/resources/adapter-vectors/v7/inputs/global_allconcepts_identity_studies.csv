@@ -1,0 +1,7 @@
+concept,hpds_id,value,study_count,study_ids
+"µ_source_subject_idµ",1,"SUBJ-1",1,"phs000000"
+"µ_source_subject_idµ",3,"SUBJ-3",2,"phs000000;phs999999"
+"µ_source_sample_idµ",1,"SAMP-1",1,"phs000000"
+"µ_source_sample_idµ",3,"SAMP-3-A",1,"phs000000"
+"µ_source_sample_idµ",3,"SAMP-3-B",1,"phs999999"
+"µ_source_subject_idµ",4,"SUBJ-4",1,"phs999999"

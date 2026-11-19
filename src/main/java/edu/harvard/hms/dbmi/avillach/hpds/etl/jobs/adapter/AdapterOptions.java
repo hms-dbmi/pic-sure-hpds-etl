@@ -19,11 +19,48 @@ import java.util.TreeSet;
  *                         warning instead of rejected (it is never written either way)
  * @param dropUnmatchedConsentRows {@code --unmatched-consent-rows=drop}: a global {@code _consents} row naming no manifest
  *                         partition is dropped with a warning instead of rejected
+ * @param globalMode       {@code --global-mode}: where the global rows go ({@link GlobalMode})
  * @param identityStudies  {@code --identity-studies}: the generator's {@code global_allconcepts_identity_studies.csv}, which
  *                         names the studies each source-id row applies to; null when not given
  */
 record AdapterOptions(Set<String> studies, double maxRejectFraction, Set<String> allowCodes, boolean refuseMultiStudy,
-                      boolean dropForeignStudyRows, boolean dropUnmatchedConsentRows, String identityStudies) {
+                      boolean dropForeignStudyRows, boolean dropUnmatchedConsentRows, GlobalMode globalMode, String identityStudies) {
+
+    /**
+     * Where the rows of the global file go. {@code SPLIT}: into the study partitions of the patients they belong to.
+     * {@code GLOBAL}: into one partition named {@code global}; the study partitions hold their own data rows only.
+     * {@code BOTH}: both.
+     */
+    enum GlobalMode {
+        SPLIT("split"), GLOBAL("global"), BOTH("both");
+
+        private final String text;
+
+        GlobalMode(String text) {
+            this.text = text;
+        }
+
+        boolean toStudyPartitions() {
+            return this != GLOBAL;
+        }
+
+        boolean toGlobalPartition() {
+            return this != SPLIT;
+        }
+
+        String text() {
+            return text;
+        }
+
+        static GlobalMode of(String text) {
+            for (GlobalMode m : values()) {
+                if (m.text.equals(text)) {
+                    return m;
+                }
+            }
+            return null;
+        }
+    }
 
     static AdapterOptions parse(JobContext ctx, ValidationReport report) {
         Set<String> studies = list(ctx, "studies", AllConceptsManifestReader.STUDY_TOKEN.pattern(), report, "BAD_STUDY_ID");
@@ -58,8 +95,14 @@ record AdapterOptions(Set<String> studies, double maxRejectFraction, Set<String>
             report.error("BAD_ZERO_TIMESTAMPS", "zero-timestamps must be 'blank' (the only supported value; it is a parameter so the "
                     + "choice shows in the logs), got: '" + zero + "'", "--zero-timestamps");
         }
+        GlobalMode mode = GlobalMode.of(ctx.get("global-mode", "both").trim());
+        if (mode == null) {
+            report.error("BAD_GLOBAL_MODE", "global-mode must be 'split', 'global' or 'both', got: '" + ctx.get("global-mode", "") + "'",
+                    "--global-mode");
+            mode = GlobalMode.BOTH;
+        }
         String identity = ctx.get("identity-studies", "").trim();
-        return new AdapterOptions(studies, fraction, codes, refuse, dropForeign, dropConsents, identity.isEmpty() ? null : identity);
+        return new AdapterOptions(studies, fraction, codes, refuse, dropForeign, dropConsents, mode, identity.isEmpty() ? null : identity);
     }
 
     /** {@code reject} (default) or {@code drop}; true for drop. */

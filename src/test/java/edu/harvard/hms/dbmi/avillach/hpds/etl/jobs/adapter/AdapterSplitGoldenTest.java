@@ -45,7 +45,7 @@ class AdapterSplitGoldenTest {
 
     /** Fields the new documents may have besides the old ones. */
     private static final Set<String> NEW_IN_MANIFEST = Set.of("globals");
-    private static final Set<String> NEW_IN_REPORT = Set.of("globals", "identityStudies");
+    private static final Set<String> NEW_IN_REPORT = Set.of("globals", "globalPartition", "identityStudies");
 
     private static Path resource(String path) throws URISyntaxException {
         return Path.of(AdapterSplitGoldenTest.class.getResource("/adapter-vectors/" + path).toURI());

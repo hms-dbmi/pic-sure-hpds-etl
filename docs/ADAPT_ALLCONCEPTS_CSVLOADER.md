@@ -36,6 +36,7 @@ either orchestrator: it is started by hand from its own Jenkins job.
 | `--studies=` | all | comma list of study ids to adapt; unknown ids are refused |
 | `--max-reject-fraction=` | `0` | largest share of all input rows that may be rejected |
 | `--allow-consent-codes=` | none | consent codes accepted although they are not positive integers (`0`, `public`) |
+| `--global-mode=` | `both` | where the rows of the global file go: `split` (into the study partitions of their patients), `global` (only into one partition named `global`; the study partitions hold their data rows only) or `both`. See [Global mode](#global-mode) |
 | `--multi-study-ids=` | `copy` | `copy`: ids of patients in several studies go to the partitions of the studies `--identity-studies` lists for them or, without it, to every partition they hold when they are patient-level (with a warning); `refuse`: any such patient stops the run |
 | `--identity-studies=` | none | the generator's `global_allconcepts_identity_studies.csv` (`s3://` of a versioned bucket, or a local path): which studies each source-id row applies to. Read by its current version id, recorded with its md5, and it must not change during the run (`IDENTITY_STUDIES_CHANGED`, exit 3) |
 | `--foreign-study-rows=` | `reject` | `reject`: a data row whose first node is another study than its partition's is rejected (`STUDY_PARTITION_MISMATCH`); `drop`: **stopgap**, see [Stopgap drops](#stopgap-drops-for-a-generator-bug) |
@@ -72,15 +73,17 @@ Under `--output`, uploaded only after every check has passed, `split_manifest.js
 
 | object | content |
 |---|---|
+| `global-allConcepts.csv` | the partition `global` (kind `global`), unless `--global-mode=split`: every accepted global row once, in the same form |
 | `<partition>-allConcepts.csv` | `{study}.c{code}`; no header; five fields per record, **every field double-quoted** (`"` doubled), LF, UTF-8; **not sorted** (the runner sorts by column 2); timestamp `""` when 0 |
-| `split_manifest.json` | the runner's contract: `partitions[] = {name, kind: "study", file, rows, patients}` plus `job`, `runId`, `generatedAt`, `input {uri, versionId, md5, rowCount}`, `rows {input, globalCopies, written, rejected, dropped, balanced}`, `rejects`, `multiStudyPatients`, `consentCodesSeen`, `warnings` |
-| `report.json` | the same numbers with the detail: dropped by reason, per-partition counts, the first message per reject code, timestamp conversions, and `identityStudies` (whether the report was given, its version id and md5, rows read and kept, how multi-study id rows were routed, the copy warning) |
+| `split_manifest.json` | the runner's contract: `partitions[] = {name, kind: "study" \| "global", file, rows, patients}` (the partition `global` last), `globals` (`"split"`, `"global"` or `"both"`) plus `job`, `runId`, `generatedAt`, `input {uri, versionId, md5, rowCount}`, `rows {input, globalCopies, written, rejected, dropped, balanced}`, `rejects`, `multiStudyPatients`, `consentCodesSeen`, `warnings` |
+| `report.json` | the same numbers with the detail: dropped by reason, per-partition counts, the first message per reject code, timestamp conversions, `globalPartition` (written, rows, patients) and `identityStudies` (whether the report was given, its version id and md5, rows read and kept, how multi-study id rows were routed, the copy warning) |
 | `rejects/<partition>.csv`, `rejects/global.csv` | only when non-empty: `"CODE",<record number>,"<original record>"`, capped at 100 000 lines per file (the counts are complete) |
 
 `rowCount` in `input` is the number of rows of the manifest; the data rows read are `rows.input`.
 
-The runner's gates it satisfies (checked by `etl-runners/adapt-allconcepts-csvloader/test/run-tests.sh` against the runner's own
-scripts): a non-empty `partitions[]`; `name` matching the regex with no `..`; `kind` `study`, never `global`; `file` =
+The runner's gates it satisfies **with `--global-mode=split`** (checked by `etl-runners/adapt-allconcepts-csvloader/test/run-tests.sh` against
+the runner's own scripts as vendored; the runner as vendored refuses a partition of kind `global`, so an output of mode `both` or
+`global` is not loadable by it until it accepts or skips that kind): a non-empty `partitions[]`; `name` matching the regex with no `..`; `kind` `study`, never `global`; `file` =
 `<name>-allConcepts.csv`; `rows` a whole number above 0; in the container, the file's CSV record count equals `rows` and so does its
 count of non-empty lines (hence no field may hold a line break).
 
@@ -176,6 +179,32 @@ they are not a design. Delete them with the bug.
 - The status is `SUCCESS_WITH_WARNINGS` (exit 0, `validate.sh` exit 10, build UNSTABLE) whenever a row was dropped this way. Check the
   numbers in the warning before loading: a foreign node that is not the study you expect is a different problem.
 
+## Global mode
+
+`--global-mode` decides where a global row goes once it is accepted (it passed the row check and the routing above would write it to at
+least one study partition). Rows of a patient with no consent in scope, of a study `--studies` left out, and rejected rows are in no
+partition, in any mode.
+
+| `--global-mode` | study partitions `{study}.c{code}` | partition `global` |
+|---|---|---|
+| `split` | their own data rows and the global rows of their patients (D1/D2, as above) | none |
+| `global` | their own data rows only | every accepted global row, once |
+| `both` (default) | their own data rows and the global rows of their patients | every accepted global row, once |
+
+- The partition `global` is `global-allConcepts.csv`, kind `global` in `split_manifest.json`, last in `partitions[]`; its `patients` is
+  the number of distinct patients with a row in it. Its rows are the accepted global rows in the form the study partitions use. An id row
+  of a patient in several studies is in it once, whatever the identity report says (the report only places rows in study partitions).
+- In `global` mode no global row is copied to a study partition, so `--identity-studies` is not read (the report says `used: false`) and
+  study-specific ids do not stop the run (`ID_ROWS_NOT_PATIENT_LEVEL` needs a copy to every partition); a repeated id row is still merged.
+- `EMPTY_PARTITION` in `global` mode: a study partition holds data rows only, which is allowed, but it still needs at least one, since
+  the runner refuses an empty partition; the partition `global` needs at least one row in `both` and `global`.
+- Accounting: rows count once per file, so a row routed to *n* study partitions and the global partition is *n+1* written and *n*
+  `globalCopies`; `rows.balanced` holds in every mode.
+- The study partitions of `both` are byte for byte those of `split`. `split` is byte for byte what the adapter wrote before the mode
+  existed (`AdapterSplitGoldenTest`).
+- Who can read what is decided where the output is loaded, not here: a partition `global` is served only to a user granted a partition
+  of that name, and an open stack reads every partition. The adapter writes it; it does not decide whether it is loaded.
+
 ## Row rules and reject codes
 
 `AdapterRowCheck` (modelled on `SplitRowCheck` of `split-by-consent`; nothing is imported from it) takes the first check that fails.
@@ -199,7 +228,8 @@ conversion is written empty too). A **header line** (the first record of a file 
 case) is dropped and counted, not rejected; blank lines are dropped and counted. The file must be valid UTF-8 (exit 3 otherwise).
 
 Accounting: every record read ends as written, rejected or dropped, and a global row routed to *n* partitions counts *n−1*
-`globalCopies`, so `rows.input + rows.globalCopies = rows.written + rows.rejected + rows.dropped` for each file and for the run;
+`globalCopies`, so `rows.input + rows.globalCopies = rows.written + rows.rejected + rows.dropped` for each file and for the run (with the partition `global`, a
+row also adds one written and one copy, see [Global mode](#global-mode));
 `rows.balanced` must be true.
 
 ## Failures and exit codes
@@ -208,7 +238,7 @@ Accounting: every record read ends as written, rejected or dropped, and a global
 |---|---|
 | 0 | done; notes such as dropped headers, rows dropped by a stopgap option or rejects within the allowed fraction are warnings in the report (`SUCCESS_WITH_WARNINGS`, still exit 0, which `validate.sh` turns into an UNSTABLE build) |
 | 2 | the refusals listed under Inputs (including a row of an `s3://` manifest that does not name an `s3://` object, `MANIFEST_BAD_URI`) |
-| 3 | `MD5_MISMATCH`; `VERSION_NOT_FOUND` (a version the manifest pins no longer exists); `PUBLISH_CLEANUP_FAILED`; `MANIFEST_CHANGED`; `ID_ROWS_NOT_PATIENT_LEVEL`; `MULTI_STUDY_PATIENTS`; `IDENTITY_STUDIES_FORMAT`; `IDENTITY_STUDIES_CHANGED`; `INVALID_UTF8`; `REJECT_FRACTION_EXCEEDED` (more rejects than `--max-reject-fraction` of the input rows); `EMPTY_PARTITION` (a partition ends with 0 rows); `ROW_ACCOUNTING_UNBALANCED` |
+| 3 | `MD5_MISMATCH`; `VERSION_NOT_FOUND` (a version the manifest pins no longer exists); `PUBLISH_CLEANUP_FAILED`; `MANIFEST_CHANGED`; `ID_ROWS_NOT_PATIENT_LEVEL`; `MULTI_STUDY_PATIENTS`; `IDENTITY_STUDIES_FORMAT`; `IDENTITY_STUDIES_CHANGED`; `INVALID_UTF8`; `REJECT_FRACTION_EXCEEDED` (more rejects than `--max-reject-fraction` of the input rows); `EMPTY_PARTITION` (a partition ends with 0 rows; in `global` mode a study partition with 0 data rows); `ROW_ACCOUNTING_UNBALANCED` |
 | 4 | S3 or disk failure, including a read that breaks part-way (`READ_FAILED`, naming the object) and an upload that fails once its cleanup worked (Jenkins retries once) |
 | 5 | an input does not exist (the manifest, the identity report, a local file), or a version id is missing |
 
@@ -220,12 +250,13 @@ report of a run at `0`.
 Files are streamed (a record at a time), never loaded. What is kept: the patient-to-consents index (about 100 bytes per patient that
 holds a consent), the id rows of patients in more than one study (and, with `--identity-studies`, the report's rows for those patients), and counters. The patient count of a partition is the number of
 patients granted it by a valid `_consents` row (every such patient has that row written to the partition, and no other patient has a
-row there), counted in the index as a patient gains the partition: one `long` per partition, whatever the patient ids are. At most
+row there), counted in the index as a patient gains the partition: one `long` per partition, whatever the patient ids are. The distinct patients of the partition `global` are a bit set indexed by
+patient id (about one byte per eight ids up to the largest id, at most 256 MiB). At most
 64 output files are open at once. The output is
 built in `--work-dir`, so the disk needs room for the **whole output**, which is about the size of the partition files plus the
-global rows copied into them (the runner's root volume is `ROOT_VOLUME_GB`, default 500). **500 GiB fits a proof of concept of a few
+global rows copied into them, plus the partition `global` (one more copy of the global rows) unless `--global-mode=split` (the runner's root volume is `ROOT_VOLUME_GB`, default 500). **500 GiB fits a proof of concept of a few
 partitions, not a full manifest**; pre-flight sums the sizes of the in-scope manifest objects and refuses when
-`2 x sum + 10 GiB` exceeds `ROOT_VOLUME_GB` (it prints the numbers). The root volume is gp3 at its default 125 MiB/s, which bounds
+`2 x sum + 10 GiB` (plus the size of the global file once more in `both` and `global` mode) exceeds `ROOT_VOLUME_GB` (it prints the numbers). The root volume is gp3 at its default 125 MiB/s, which bounds
 the throughput, and so the duration, of a full run (no Terraform change is made for it here). The global file is read twice and each
 partition file once, each time with its MD5 checked.
 
@@ -236,7 +267,7 @@ On the committed synthetic vector only. **Real data never runs on a laptop.**
 ```bash
 cd pic-sure-hpds-etl && ./mvnw -DskipTests package
 V=src/test/resources/adapter-vectors/v1
-java -jar target/hpds-etl.jar --job=adapt-allconcepts-csvloader --manifest=$V/inputs/allConcepts_manifest.csv --output=/tmp/adapted-v1
+java -jar target/hpds-etl.jar --job=adapt-allconcepts-csvloader --manifest=$V/inputs/allConcepts_manifest.csv --global-mode=split --output=/tmp/adapted-v1
 
 # CSVLoader wants each file sorted by concept path (column 2), as the runner does
 for f in /tmp/adapted-v1/*-allConcepts.csv; do LC_ALL=C sort -t, -k2 "$f" -o "$f"; done
@@ -253,6 +284,8 @@ runner-side gates are, by `etl-runners/adapt-allconcepts-csvloader/test/run-test
 ## Running it
 
 Jenkins job `adapt-allconcepts-csvloader` (`etl-runners/adapt-allconcepts-csvloader/Jenkinsfile`): `MANIFEST` and `OUTPUT` are required;
+`GLOBAL_MODE` (default `both`) and `IDENTITY_STUDIES` pass `--global-mode` and `--identity-studies`; choose `split` for a runner that
+does not yet accept a partition of kind `global`;
 pre-flight refuses an output under the legacy bucket prefix or not empty, refuses a root volume too small for the in-scope input
 (above), and probes `ListBucketVersions` / `GetObjectVersion` on the
 manifest's bucket once. Start it by hand; it is in no orchestrator. Then load with the in-boundary runner `hpds-pheno-load`:
