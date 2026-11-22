@@ -103,7 +103,7 @@ if [[ -z "$IDENTITY" ]]; then
 elif [[ "$IDENTITY" == none ]]; then
     note "IDENTITY_STUDIES=none: no identity report is used; an id row can reach a study it does not belong to unless the ids are patient-level"
 else
-    if [[ "$IDENTITY" != s3://*/* ]]; then
+    if [[ "$IDENTITY" != s3://*/?* ]]; then
         fail "IDENTITY_STUDIES must be an s3:// URI (the job pins its version) or none, got: $IDENTITY"
     else
         IBUCKET="$(bucket_of "$IDENTITY")"
