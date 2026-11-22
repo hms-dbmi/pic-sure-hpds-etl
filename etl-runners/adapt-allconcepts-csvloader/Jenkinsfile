@@ -58,7 +58,6 @@ pipeline {
     options {
         timestamps()
         buildDiscarder(logRotator(numToKeepStr: '50', artifactNumToKeepStr: '50'))
-        disableConcurrentBuilds()
         timeout(time: 9, unit: 'HOURS') // keep BUILD_TIMEOUT_HOURS below in step
     }
 
@@ -66,7 +65,7 @@ pipeline {
         string(name: 'MANIFEST', defaultValue: '',
                description: 'REQUIRED. --manifest: s3:// URI of allConcepts_manifest.csv (versioned bucket).')
         string(name: 'OUTPUT', defaultValue: '',
-               description: 'REQUIRED. --output: EMPTY s3:// prefix that receives the split layout. Never under avillach-73-bdcatalyst-etl.')
+               description: 'REQUIRED. --output: EMPTY s3:// prefix that receives the split layout. Never under avillach-73-bdcatalyst-etl. Must be unique among running builds.')
         string(name: 'STUDIES', defaultValue: '',
                description: 'Optional comma-separated study ids to adapt instead of every study of the manifest.')
         string(name: 'MAX_REJECT_FRACTION', defaultValue: '0',
@@ -84,7 +83,7 @@ pipeline {
         choice(name: 'UNMATCHED_CONSENT_ROWS', choices: ['reject', 'drop'],
                description: '--unmatched-consent-rows: what to do with a global _consents row naming no partition of the manifest (for example consent code 0 = no consent). reject: counted as CONSENT_NOT_IN_MANIFEST. drop: a STOPGAP, counted as dropped with a warning (UNSTABLE build). Either way the rows are NEVER loaded.')
         string(name: 'RUN_ID', defaultValue: '',
-               description: 'Correlation id. Blank derives one from BUILD_NUMBER.')
+               description: 'Correlation id. Blank derives one from BUILD_NUMBER. When set, it must be unique among running builds: it names the terraform state of the run.')
         string(name: 'INSTANCE_TYPE', defaultValue: 'c5.xlarge',
                description: 'Runner instance type.')
         string(name: 'ROOT_VOLUME_GB', defaultValue: '500',

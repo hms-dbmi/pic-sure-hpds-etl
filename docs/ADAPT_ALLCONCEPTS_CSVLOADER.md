@@ -317,7 +317,8 @@ an input whose ids are known to be patient-level; pre-flight refuses an empty va
 does not yet accept a partition of kind `global`;
 pre-flight refuses an output under the legacy bucket prefix or not empty, refuses a root volume too small for the in-scope input
 (above), and probes `ListBucketVersions` / `GetObjectVersion` on the
-manifest's bucket once. Start it by hand; it is in no orchestrator. Then load with the in-boundary runner `hpds-pheno-load`:
+manifest's bucket once. `RUN_ID` (when set) and `OUTPUT` must be unique among running builds: builds may run in parallel, every runner name derives from the
+build number, but the terraform state of a run is named by its run id and an output prefix is checked empty, not locked. Start it by hand; it is in no orchestrator. Then load with the in-boundary runner `hpds-pheno-load`:
 
 ```
 FLOWS=csvloader-split PIC_SURE_REF=feature-harmonization SPLIT_URI=<OUTPUT>
