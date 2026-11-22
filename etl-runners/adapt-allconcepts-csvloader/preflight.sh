@@ -7,7 +7,9 @@
 #   TF_VAR_manifest_uri         required   s3:// URI of allConcepts_manifest.csv
 #   TF_VAR_output_uri           required   s3:// prefix that must be empty
 #   TF_VAR_studies              optional   comma-separated study ids (the size check counts only these)
-#   TF_VAR_identity_studies     optional   s3:// URI of global_allconcepts_identity_studies.csv
+#   TF_VAR_identity_studies     required   s3:// URI of global_allconcepts_identity_studies.csv, or the word none (the input's id rows are
+#                                          known to be patient-level: no report is passed, and an id row can reach a study it
+#                                          does not belong to). Empty is refused.
 #   TF_VAR_global_mode          optional   both (default) | split | global; the partition global is one more copy of the global file
 #   TF_VAR_root_volume_size     optional   runner root volume in GiB (default 500, as in variables.tf)
 #   AWS_REGION                  optional   default us-east-1
@@ -17,7 +19,8 @@
 #     (avillach-73-bdcatalyst-etl anywhere in it) and holds no object yet
 #   - the manifest exists, its bucket is versioned, and this role can ListBucketVersions and
 #     GetObjectVersion there (the job reads every file by version id). One probe per run, not per file.
-#   - the identity report, when given, is an s3:// object in a versioned bucket that exists (the job pins its current version)
+#   - the identity report is given (an s3:// object in a versioned bucket that exists, as the job pins its current version) or
+#     the value is the explicit none; empty is refused
 #   - the runner's root volume can hold the output: the job writes its output once locally before uploading, so
 #     2 x (ContentLength of the in-scope manifest objects, global included) + 10 GiB of headroom (global rows
 #     copied into several partitions, the container image) must fit TF_VAR_root_volume_size GiB; with global_mode both or
@@ -40,7 +43,7 @@ LEGACY_MARKER="avillach-73-bdcatalyst-etl"
 echo "Pre-flight: adapt-allconcepts-csvloader"
 echo "  manifest: $MANIFEST"
 echo "  output:   $OUTPUT"
-[[ -z "$(trim "${TF_VAR_identity_studies:-}")" ]] || echo "  identity: $(trim "${TF_VAR_identity_studies:-}")"
+echo "  identity: $(trim "${TF_VAR_identity_studies:-}")"
 echo ""
 
 bucket_of() { local rest="${1#s3://}"; echo "${rest%%/*}"; }
@@ -95,9 +98,13 @@ fi
 # --- the identity report ----------------------------------------------------
 
 IDENTITY="$(trim "${TF_VAR_identity_studies:-}")"
-if [[ -n "$IDENTITY" ]]; then
+if [[ -z "$IDENTITY" ]]; then
+    fail "IDENTITY_STUDIES is required: the s3:// URI of the generator's global_allconcepts_identity_studies.csv, or the word none when the input's id rows are known to be patient-level. Without the report an id row can reach a study it does not belong to"
+elif [[ "$IDENTITY" == none ]]; then
+    note "IDENTITY_STUDIES=none: no identity report is used; an id row can reach a study it does not belong to unless the ids are patient-level"
+else
     if [[ "$IDENTITY" != s3://*/* ]]; then
-        fail "IDENTITY_STUDIES must be an s3:// URI (the job pins its version), got: $IDENTITY"
+        fail "IDENTITY_STUDIES must be an s3:// URI (the job pins its version) or none, got: $IDENTITY"
     else
         IBUCKET="$(bucket_of "$IDENTITY")"
         IKEY="$(key_of "$IDENTITY")"

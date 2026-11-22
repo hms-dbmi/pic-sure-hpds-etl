@@ -125,6 +125,8 @@ final class AdaptationEngine {
     long identityRowsKept;
     /** Id rows of multi-study patients that were copied to every partition because there is no identity report. */
     long idRowsCopiedWithoutReport;
+    /** Every id row written to a partition without an identity report, those of single-study patients included. */
+    long idRowsWrittenWithoutReport;
     /** Rows written to the partition {@code global}. */
     long globalPartitionRows;
 
@@ -134,8 +136,8 @@ final class AdaptationEngine {
      * Study set of each source-id row of a patient that holds a partition in scope, by {@code concept, patient, value}; report
      * given only. The report is the only structure held for the single-study patients' id rows: the rows are not.
      */
-    private final Map<String, StudySet> identityStudies = new HashMap<>();
-    private final Map<String, StudySet> studySets = new HashMap<>();
+    private Map<String, StudySet> identityStudies = new HashMap<>();
+    private Map<String, StudySet> studySets = new HashMap<>();
 
     /** The studies of a report row: as sorted and joined (to compare two rows) and as manifest study indexes (to route). */
     private record StudySet(String canonical, int[] indexes) {
@@ -186,6 +188,8 @@ final class AdaptationEngine {
         log.info("Pass 2/3: routing the global rows");
         scan(GLOBAL, plan.global, this::routeGlobal);
         flushMultiStudyIds();
+        identityStudies = new HashMap<>(); // the report can be gigabytes; nothing reads it after the global file
+        studySets = new HashMap<>();
         for (PartitionSpec p : plan.partitions) {
             log.info("Pass 3/3: {} ({} of {})", p.name(), p.index() + 1, plan.partitions.size());
             scan(p.name(), p.row(), (rec, first) -> partitionRow(p, rec, first));
@@ -351,6 +355,7 @@ final class AdaptationEngine {
         } else if (!identityStudiesGiven()) {
             if (index.studyCount(patient) == 1) {
                 deliver(patient, check.outputLine(), held);
+                idRowsWrittenWithoutReport++;
             } else {
                 buffer(patient, null);
             }
@@ -451,6 +456,7 @@ final class AdaptationEngine {
                     global.duplicates += row.count - 1;
                 } else {
                     idRowsCopiedWithoutReport++;
+                    idRowsWrittenWithoutReport++;
                     int extra = Math.max(0, row.count - k);
                     global.duplicates += extra;
                     global.merged += row.count - 1 - extra;
@@ -540,6 +546,9 @@ final class AdaptationEngine {
             String[] ids = f.get(4).split(";", -1);
             if (count < 1 || ids.length != count || f.get(4).isEmpty()) {
                 throw identityFormat(rec, "study_count does not match the studies listed in study_ids");
+            }
+            if (new java.util.HashSet<>(java.util.Arrays.asList(ids)).size() != ids.length) {
+                throw identityFormat(rec, "not a row of distinct studies: study_ids lists a study twice");
             }
             identityRowsRead++;
             if (!holdsInScope(patient)) {
@@ -785,17 +794,17 @@ final class AdaptationEngine {
     }
 
     /**
-     * Set when the id rows of patients in several studies were taken to belong to every partition the patient holds because no
-     * identity report was given; null otherwise.
+     * Set when id rows were written to partitions without an identity report (null otherwise): each is in the partitions of
+     * every study its patient holds a partition of, which is only right when the ids are patient-level.
      */
     String identityNote() {
-        if (identityStudiesGiven() || idRowsCopiedWithoutReport == 0) {
+        if (identityStudiesGiven() || idRowsWrittenWithoutReport == 0) {
             return null;
         }
-        return idRowsCopiedWithoutReport + " source-id row(s) of patients in several studies were taken to belong to every partition the "
-                + "patient holds, because no --identity-studies report was given; each is in the partitions of studies it may not belong "
-                + "to unless the ids are patient-level" + (options.globalMode().toStudyPartitions() ? "" : " (in global mode this "
-                + "decides only which rows the partition global holds)");
+        return idRowsWrittenWithoutReport + " source-id row(s) were written without an identity report (" + idRowsCopiedWithoutReport
+                + " of them of patients in several studies, copied to every partition the patient holds); no --identity-studies report "
+                + "was given, so an id row can be in a study it does not belong to unless the ids are patient-level"
+                + (options.globalMode().toStudyPartitions() ? "" : " (in global mode this decides only which rows the partition global holds)");
     }
 
     long totalCopies() {

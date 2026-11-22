@@ -273,7 +273,7 @@ test_runner_input_check_is_live_it_rejects_a_header_a_text_number_and_a_bad_time
 
 preflight() { # MANIFEST OUTPUT : RC and OUT_TEXT
     RC=0
-    OUT_TEXT=$(cd "$RUNNER" && TF_VAR_manifest_uri="$1" TF_VAR_output_uri="$2" ./preflight.sh 2>&1) || RC=$?
+    OUT_TEXT=$(cd "$RUNNER" && TF_VAR_identity_studies="${TF_VAR_identity_studies-none}" TF_VAR_manifest_uri="$1" TF_VAR_output_uri="$2" ./preflight.sh 2>&1) || RC=$?
 }
 
 given_manifest() { # puts a manifest object into the stub bucket
@@ -343,6 +343,23 @@ test_preflight_checks_the_identity_report_when_one_is_given() {
     RC=0
     OUT_TEXT=$(cd "$RUNNER" && TF_VAR_manifest_uri=s3://bkt/data/allConcepts_manifest.csv TF_VAR_output_uri=s3://bkt/data/out/ \
         TF_VAR_identity_studies=/tmp/identity.csv ./preflight.sh 2>&1) || RC=$?
+    expect_rc 1
+    expect_out "IDENTITY_STUDIES must be an s3:// URI"
+}
+
+test_preflight_refuses_an_empty_identity_studies_and_accepts_the_explicit_none() {
+    given_manifest
+    TF_VAR_identity_studies="" preflight s3://bkt/data/allConcepts_manifest.csv s3://bkt/data/out/
+    expect_rc 1
+    expect_out "[FAIL] IDENTITY_STUDIES is required"
+    expect_out "or the word none"
+    TF_VAR_identity_studies="   " preflight s3://bkt/data/allConcepts_manifest.csv s3://bkt/data/out/
+    expect_rc 1
+    expect_out "[FAIL] IDENTITY_STUDIES is required"
+    TF_VAR_identity_studies=none preflight s3://bkt/data/allConcepts_manifest.csv s3://bkt/data/out/
+    expect_rc 0
+    expect_out "IDENTITY_STUDIES=none: no identity report is used"
+    TF_VAR_identity_studies=None preflight s3://bkt/data/allConcepts_manifest.csv s3://bkt/data/out/
     expect_rc 1
     expect_out "IDENTITY_STUDIES must be an s3:// URI"
 }
@@ -512,6 +529,19 @@ test_the_identity_report_reaches_the_job_through_jenkins_and_terraform() {
     grep -qE "TF_VAR_identity_studies +=.*params\.IDENTITY_STUDIES" "$RUNNER/Jenkinsfile" || fail "Jenkinsfile does not set TF_VAR_identity_studies"
     grep -q 'variable "identity_studies"' "$RUNNER/terraform/variables.tf" || fail "variables.tf lacks identity_studies"
     grep -qE "identity_studies *= *var\.identity_studies" "$RUNNER/terraform/main.tf" || fail "main.tf passes no job param identity_studies"
+}
+
+test_identity_studies_is_required_none_passes_no_flag_and_a_uri_passes_it() {
+    # Jenkins refuses an empty value before anything runs (preflight refuses it too, see above)
+    grep -qE "if \(!params\.IDENTITY_STUDIES\?\.trim\(\)\)" "$RUNNER/Jenkinsfile" || fail "Jenkinsfile does not refuse an empty IDENTITY_STUDIES"
+    grep -qE "description: 'REQUIRED\. --identity-studies:" "$RUNNER/Jenkinsfile" || fail "the IDENTITY_STUDIES description does not say it is required"
+    # the job parameter is added for a URI and left out for none, so the runner passes --identity-studies only for a URI
+    grep -qE 'var\.identity_studies != "none" \? \{ identity_studies = var\.identity_studies \} : \{\}' "$RUNNER/terraform/main.tf" \
+        || fail "main.tf must add the identity_studies job param unless the value is none"
+    # no default: the value is always supplied, and only none or an s3:// URI is accepted
+    awk '/^variable "identity_studies"/,/^}/' "$RUNNER/terraform/variables.tf" >"$T/var.tf"
+    ! grep -q "default" "$T/var.tf" || fail "identity_studies must have no default"
+    grep -qE 'var\.identity_studies == "none" \|\| can\(regex\("\^s3://' "$T/var.tf" || fail "identity_studies is not validated as none or an s3:// URI"
 }
 
 test_the_job_refuses_a_bad_stopgap_value_with_exit_2() {

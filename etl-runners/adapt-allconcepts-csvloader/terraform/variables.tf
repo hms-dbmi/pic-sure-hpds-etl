@@ -127,8 +127,12 @@ variable "global_mode" {
 
 variable "identity_studies" {
   type        = string
-  default     = ""
-  description = "--identity-studies: s3:// URI of global_allconcepts_identity_studies.csv, the studies each source-id row applies to. Empty: none."
+  description = "--identity-studies: s3:// URI of global_allconcepts_identity_studies.csv, the studies each source-id row applies to; or none (no report is passed, so an id row can reach a study it does not belong to unless the ids are patient-level). Required."
+
+  validation {
+    condition     = var.identity_studies == "none" || can(regex("^s3://[^/]+/.+", var.identity_studies))
+    error_message = "identity_studies must be an s3:// URI of the identity report, or none."
+  }
 }
 
 variable "multi_study_ids" {

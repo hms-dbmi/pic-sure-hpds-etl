@@ -21,8 +21,11 @@
 //                         partitions of their patients (the layout before the mode existed); global: into one partition named
 //                         global only, the study partitions hold their data rows; both: both. A partition global is a different
 //                         kind of partition (split_manifest.json kind: global); see docs/ADAPT_ALLCONCEPTS_CSVLOADER.md
-//   --identity-studies    optional: global_allconcepts_identity_studies.csv of the generator (s3://, versioned bucket); with it
-//                         each source-id row goes to the partitions of its own studies, in every mode; a row it does not list is rejected
+//   --identity-studies    IDENTITY_STUDIES is REQUIRED: global_allconcepts_identity_studies.csv of the generator (s3://, versioned bucket);
+//                         with it each source-id row goes to the partitions of its own studies, in every mode; a row it does not list is
+//                         rejected. The value none passes no flag: every id row is then written to the partitions of its patient's
+//                         studies without being checked against the study it belongs to, so an id can reach a study it does not belong
+//                         to unless the input's ids are patient-level; the run ends UNSTABLE whenever such a row was written
 //   --foreign-study-rows  reject (default) | drop: STOPGAP, a data row under another study's tree is dropped with a warning
 //                         instead of rejected (never loaded either way)
 //   --unmatched-consent-rows  reject (default) | drop: STOPGAP, a global _consents row naming no manifest partition
@@ -34,7 +37,7 @@
 //   A failed run leaves OUTPUT empty and its report in the reports.
 //
 // Exit codes (see ExitCode.java)
-//   0 success (UNSTABLE when anything was dropped or rejected within the fraction) | 2 validation (output under the legacy bucket or not empty, bad parameter, manifest or
+//   0 success (UNSTABLE when anything was dropped or rejected within the fraction, or an id row was written without the identity report) | 2 validation (output under the legacy bucket or not empty, bad parameter, manifest or
 //   partition name refused) | 3 data (md5 mismatch, manifest moved during the run, ids not patient-level,
 //   too many rejects, an empty partition) | 4 infrastructure (retried once when RETRY_ON_INFRA) |
 //   5 config (a missing input) | 124 monitor timeout (not retried)
@@ -73,9 +76,9 @@ pipeline {
         choice(name: 'GLOBAL_MODE', choices: ['both', 'split', 'global'],
                description: '--global-mode: where the rows of the global file go. both (default): into the study partitions of their patients AND into one partition named global. split: only into the study partitions. global: only into the partition global (the study partitions then hold their data rows only). The pheno load must accept a partition of kind global (or skip it) before a both/global output is loaded.')
         string(name: 'IDENTITY_STUDIES', defaultValue: '',
-               description: 'Optional. --identity-studies: s3:// URI of the generator\'s global_allconcepts_identity_studies.csv (versioned bucket), which names the studies of each source-id row. Without it the ids of a patient in several studies are copied to every partition the patient holds, which stops the run unless they were written once per study.')
+               description: 'REQUIRED. --identity-studies: s3:// URI of the generator\'s global_allconcepts_identity_studies.csv (versioned bucket), which names the studies of each source-id row. The value none passes no report: the ids of a patient are then written to every partition the patient holds (a patient in several studies must have them once per study, else the run stops), so an id row can reach a study it does not belong to unless the input\'s ids are patient-level; the run ends UNSTABLE.')
         choice(name: 'MULTI_STUDY_IDS', choices: ['copy', 'refuse'],
-               description: '--multi-study-ids: copy source ids of patients in several studies to the partitions of their studies (IDENTITY_STUDIES) or, without it, to every partition they hold (when patient-level), or refuse such patients.')
+               description: '--multi-study-ids: copy source ids of patients in several studies to the partitions of their studies (IDENTITY_STUDIES) or, with IDENTITY_STUDIES=none, to every partition they hold (when patient-level), or refuse such patients.')
         choice(name: 'FOREIGN_STUDY_ROWS', choices: ['reject', 'drop'],
                description: '--foreign-study-rows: what to do with a data row whose first node is another study than its partition (the generator selects rows by participant, not by study, so a participant in two studies drags the other study\'s rows in). reject: counted as STUDY_PARTITION_MISMATCH and fails the run unless MAX_REJECT_FRACTION allows it. drop: a STOPGAP, counted as dropped with a warning per partition (UNSTABLE build). Either way the rows are NEVER loaded.')
         choice(name: 'UNMATCHED_CONSENT_ROWS', choices: ['reject', 'drop'],
@@ -131,6 +134,9 @@ pipeline {
                     }
                     if (!params.OUTPUT?.trim()) {
                         error('OUTPUT is required: an empty s3:// prefix for the split layout.')
+                    }
+                    if (!params.IDENTITY_STUDIES?.trim()) {
+                        error('IDENTITY_STUDIES is required: the s3:// URI of the identity report, or none when the ids are known to be patient-level.')
                     }
 
                     def base = (params.RUN_ID?.trim()) ?: "adapt-allconcepts-csvloader-${env.BUILD_NUMBER}"

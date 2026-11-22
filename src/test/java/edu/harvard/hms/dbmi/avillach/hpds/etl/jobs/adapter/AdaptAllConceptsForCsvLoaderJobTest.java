@@ -651,6 +651,41 @@ class AdaptAllConceptsForCsvLoaderJobTest {
     }
 
     @Test
+    void a_study_listed_twice_in_one_study_ids_is_a_format_error_and_the_order_of_studies_does_not_matter() throws IOException {
+        idsWrittenOnce();
+
+        src.put(IDENTITY, IDENTITY_HEADER + "\n\"" + SUBJ + "\",1,\"SUBJ\",2,\"phs000000;phs000000\"\n");
+        Outcome twice = run("identity-studies", IDENTITY);
+        assertThat(twice.exit()).isEqualTo(3);
+        assertThat(twice.message()).contains("IDENTITY_STUDIES_FORMAT").contains("lists a study twice");
+
+        // the same id row listed twice with the same studies in another order is one row, not a conflict
+        identity(idRow(SAMP, 1, "S0", "phs000000"), idRow(SUBJ, 1, "SUBJ", "phs000000;phs999999"), idRow(SUBJ, 1, "SUBJ", "phs999999;phs000000"),
+                idRow(SAMP, 1, "S9", "phs999999"), idRow(SUBJ, 2, "ONLY0", "phs000000"));
+        Outcome o = run("identity-studies", IDENTITY);
+        assertThat(o.exit()).as(o.message()).isZero();
+        assertThat(AdapterTestSupport.json(out.resolve("report.json")).at("/identityStudies/rowsKept").asInt()).isEqualTo(4);
+    }
+
+    @Test
+    void without_the_identity_report_an_id_row_of_a_single_study_patient_is_counted_and_warned() throws IOException {
+        String subj = "µ_source_subject_idµ";
+        file("global", "global.csv", lines(q(1, C, "", "phs000000.c1", 0), q(1, subj, "", "A", 0), q(1, C, "", "phs999999.c0", 0),
+                q(2, C, "", "phs000000.c1", 0), q(2, subj, "", "B", 0), q(3, C, "", "phs999999.c1", 0)));
+        file("phs000000.c1", "c1.csv", lines(q(1, AGE0, "40", "", 0), q(2, AGE0, "41", "", 0)));
+        file("phs999999.c1", "d1.csv", lines(q(3, AGE9, "41", "", 0)));
+        publishManifest();
+
+        Outcome o = run("unmatched-consent-rows", "drop");
+
+        assertThat(o.exit()).as(o.message()).isZero();
+        assertThat(o.warnings()).anyMatch(w -> w.startsWith("2 source-id row(s) were written without an identity report (0 of them"));
+        JsonNode id = AdapterTestSupport.json(out.resolve("report.json")).get("identityStudies");
+        assertThat(id.get("idRowsWrittenWithoutReport").asInt()).isEqualTo(2);
+        assertThat(id.get("idRowsCopiedWithoutReport").asInt()).isZero();
+    }
+
+    @Test
     void without_the_identity_report_copying_patient_level_ids_is_reported_as_a_warning() throws IOException {
         String subj = "µ_source_subject_idµ";
         file("global", "global.csv", lines(
@@ -663,12 +698,13 @@ class AdaptAllConceptsForCsvLoaderJobTest {
         Outcome o = run();
 
         assertThat(o.exit()).as(o.message()).isZero();
-        assertThat(o.warnings()).anyMatch(w -> w.startsWith("1 source-id row(s) of patients in several studies were taken to belong to every partition")
+        assertThat(o.warnings()).anyMatch(w -> w.startsWith("1 source-id row(s) were written without an identity report (1 of them of patients in several studies")
                 && w.contains("no --identity-studies report was given"));
         JsonNode id = AdapterTestSupport.json(out.resolve("report.json")).get("identityStudies");
         assertThat(id.get("given").asBoolean()).isFalse();
         assertThat(id.get("idRowRouting").asText()).isEqualTo("copy-to-every-partition");
         assertThat(id.get("idRowsCopiedWithoutReport").asInt()).isEqualTo(1);
+        assertThat(id.get("idRowsWrittenWithoutReport").asInt()).isEqualTo(1);
         assertThat(id.get("warning").asText()).contains("no --identity-studies report was given");
         // and with the report given the copy note is gone (the id row that was written once per study is now a repeat, merged)
         Path again = tmp.resolve("again");

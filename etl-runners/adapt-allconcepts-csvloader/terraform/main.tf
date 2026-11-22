@@ -46,7 +46,7 @@ module "etl_runner" {
     },
     var.studies != "" ? { studies = var.studies } : {},
     var.allow_consent_codes != "" ? { allow_consent_codes = var.allow_consent_codes } : {},
-    var.identity_studies != "" ? { identity_studies = var.identity_studies } : {}
+    var.identity_studies != "none" ? { identity_studies = var.identity_studies } : {}
   )
 
   tags = merge({

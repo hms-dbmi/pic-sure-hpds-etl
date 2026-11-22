@@ -127,7 +127,8 @@ class AdapterGlobalModesTest {
         List<String> global = Files.readAllLines(out.resolve("global-allConcepts.csv"));
         List<String> input = Files.readAllLines(v7().resolve("inputs/global_AllConcepts.csv")).stream().map(l -> l.substring(0, l.length() - 3) + "\"\"").toList();
         assertThat(global).hasSameSizeAs(input).containsExactlyInAnyOrderElementsOf(input).doesNotHaveDuplicates();
-        // the identity report is not used to place rows in the global partition: SAMP-3-B is in it although patient 3 is in both studies
+        // the identity report decides which id rows reach the global partition, but a row that reaches it is written once whatever
+        // its studies: SAMP-3-A and SAMP-3-B are both in it although each belongs to one of patient 3's studies
         assertThat(global).filteredOn(l -> l.contains("SAMP-3-")).hasSize(2);
     }
 

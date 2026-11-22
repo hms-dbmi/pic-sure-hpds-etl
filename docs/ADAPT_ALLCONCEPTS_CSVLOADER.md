@@ -38,7 +38,7 @@ either orchestrator: it is started by hand from its own Jenkins job.
 | `--allow-consent-codes=` | none | consent codes accepted although they are not positive integers (`0`, `public`) |
 | `--global-mode=` | `both` | where the rows of the global file go: `split` (into the study partitions of their patients), `global` (only into one partition named `global`; the study partitions hold their data rows only) or `both`. See [Global mode](#global-mode) |
 | `--multi-study-ids=` | `copy` | `copy`: without `--identity-studies`, ids of patients in several studies go to every partition they hold when they are patient-level (with a warning); `refuse`: any such patient stops the run |
-| `--identity-studies=` | none | the generator's `global_allconcepts_identity_studies.csv` (`s3://` of a versioned bucket, or a local path): which studies each source-id row applies to. When given it decides every id row, in every global mode. Read by its current version id, recorded with its md5, and it must not change during the run (`IDENTITY_STUDIES_CHANGED`, exit 3); see [the report's pin](#the-identity-reports-pin) |
+| `--identity-studies=` | none (the Jenkins job requires it: `IDENTITY_STUDIES`, an `s3://` URI or the word `none`, which passes no flag) | the generator's `global_allconcepts_identity_studies.csv` (`s3://` of a versioned bucket, or a local path): which studies each source-id row applies to. When given it decides every id row, in every global mode. Read by its current version id, recorded with its md5, and it must not change during the run (`IDENTITY_STUDIES_CHANGED`, exit 3); see [the report's pin](#the-identity-reports-pin). Without it an id row can reach a study it does not belong to, so every id row written without it is counted (`report.json` `identityStudies.idRowsWrittenWithoutReport`) and the run ends `SUCCESS_WITH_WARNINGS` |
 | `--foreign-study-rows=` | `reject` | `reject`: a data row whose first node is another study than its partition's is rejected (`STUDY_PARTITION_MISMATCH`); `drop`: **stopgap**, see [Stopgap drops](#stopgap-drops-for-a-generator-bug) |
 | `--unmatched-consent-rows=` | `reject` | `reject`: a global `_consents` row naming no partition of the manifest is rejected (`CONSENT_NOT_IN_MANIFEST`); `drop`: **stopgap**, see below |
 | `--zero-timestamps=` | `blank` | the only accepted value; it is a parameter so the choice shows in the logs |
@@ -144,15 +144,20 @@ says which, for every id row (those of a patient in one study too).
   merged and counted (`duplicateIdRows`) with a warning; repeats of a row of a patient in one study are copied as read (that would need
   a memory entry per row). The report's version id and md5 are in `report.json` (`identityStudies`) and `split_manifest.json`
   (`identityStudies`).
-- **Without it** (`--multi-study-ids=copy`, the default) the id rows of a patient in a **single** study are copied as read to every
+- **Without it** (`--multi-study-ids=copy`, the default; in Jenkins only with the explicit `IDENTITY_STUDIES=none`, which says the
+  input's ids are patient-level as in the old generator) the id rows of a patient in a **single** study are copied as read to every
   partition it holds. The id rows of a patient in several studies are copied to every partition the patient holds, which is right only
   when the ids are patient-level. That is checked as before: for a patient in *k* studies each distinct id row (same path, values and
   timestamp) must occur **exactly k times** (more is a duplicate, merged and counted). If any occurs fewer than *k* times, which is
   what the generator's single write looks like, the ids are study-specific, and the run fails (exit 3, `ID_ROWS_NOT_PATIENT_LEVEL`,
-  naming up to ten patient ids and paths, never values, and pointing to `--identity-studies`). When it passes, the run warns that the
-  rows were taken to belong to every partition without a report (`report.json` `identityStudies.warning`, and the job's warnings).
-  Because the global file alone cannot say which study a single-study patient's id row is for, a cross-study id can reach a partition
-  in this case: give the report whenever the manifest's patients may hold consents of studies that are not partitions.
+  naming up to ten patient ids and paths, never values, and pointing to `--identity-studies`).
+  The global file alone cannot say which study an id row of a single-study patient is for, so without the report an id row can reach
+  a study it does not belong to: for example a patient who holds `A.c1` and a consent of study B that is not a partition (code `0`
+  dropped by `--unmatched-consent-rows=drop`, a rejected consent row, or B not in the manifest) has B's id written once and copied
+  into `A.c1`. Nothing in the input shows that. So every id row written to a partition without the report, those of single-study
+  patients included, is counted (`report.json` `identityStudies.idRowsWrittenWithoutReport`; `idRowsCopiedWithoutReport` is the part of
+  patients in several studies), and whenever that count is above 0 the run ends `SUCCESS_WITH_WARNINGS` with one warning line (also
+  `identityStudies.warning`). Give the report whenever the manifest's patients may hold consents of studies that are not partitions.
 - **`--multi-study-ids=refuse`**: any patient in two or more studies fails the run (`MULTI_STUDY_PATIENTS`), with or without the
   report.
 
@@ -305,8 +310,10 @@ runner-side gates are, by `etl-runners/adapt-allconcepts-csvloader/test/run-test
 
 ## Running it
 
-Jenkins job `adapt-allconcepts-csvloader` (`etl-runners/adapt-allconcepts-csvloader/Jenkinsfile`): `MANIFEST` and `OUTPUT` are required;
-`GLOBAL_MODE` (default `both`) and `IDENTITY_STUDIES` pass `--global-mode` and `--identity-studies`; choose `split` for a runner that
+Jenkins job `adapt-allconcepts-csvloader` (`etl-runners/adapt-allconcepts-csvloader/Jenkinsfile`): `MANIFEST`, `OUTPUT` and `IDENTITY_STUDIES` are required
+(`IDENTITY_STUDIES` is the `s3://` URI of the identity report, or the word `none`, which passes no `--identity-studies` and is only for
+an input whose ids are known to be patient-level; pre-flight refuses an empty value, and a `none` run is UNSTABLE when it wrote any id row);
+`GLOBAL_MODE` (default `both`) passes `--global-mode`; choose `split` for a runner that
 does not yet accept a partition of kind `global`;
 pre-flight refuses an output under the legacy bucket prefix or not empty, refuses a root volume too small for the in-scope input
 (above), and probes `ListBucketVersions` / `GetObjectVersion` on the
