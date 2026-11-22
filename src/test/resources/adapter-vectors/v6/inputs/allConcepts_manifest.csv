@@ -1,0 +1,4 @@
+partition,s3_uri,version_id,last_updated,md5,rows,excluded
+global,global_AllConcepts.csv,,2026-01-01T00:00:00Z,8d674d4b350d5b4071ec78ec931ec760,0,0
+phs000000.c1,phs000000_c1_allConcepts_MERGED.csv,,2026-01-01T00:00:00Z,f67b2c98e1c0f297062694b0e550ab4f,0,0
+phs999999.c1,phs999999_c1_allConcepts_MERGED.csv,,2026-01-01T00:00:00Z,7053cab298a672e602cc91bc3b69508a,0,0

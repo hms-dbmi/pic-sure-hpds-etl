@@ -1,0 +1,6 @@
+"NUMERIC_NVAL",4,"2,\phs123456\demo\age\,nan,,0"
+"EMBEDDED_LINE_BREAK",5,"2,""\phs123456\demo\note\"",,""line one
+line two"",0"
+"BAD_TIMESTAMP",7,"2,\phs123456\demo\bad\,,x,yesterday"
+"NON_CANONICAL_PATH",8,"2,phs123456\demo\unwrapped,,x,0"
+"MALFORMED_RECORD",10,"2,""\phs123456\demo\z\""x,,y,0"

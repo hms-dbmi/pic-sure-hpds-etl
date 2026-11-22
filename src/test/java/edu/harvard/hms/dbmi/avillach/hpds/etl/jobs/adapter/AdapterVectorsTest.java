@@ -46,6 +46,7 @@ class AdapterVectorsTest {
         Map<String, String> params = new LinkedHashMap<>();
         params.put("manifest", inputs.resolve(manifest).toString());
         params.put("output", out.toString());
+        params.put("global-mode", "split"); // the layout these vectors were written for; AdapterGlobalModesTest runs the others
         params.putAll(extra);
         return AdapterTestSupport.run(job, tmp.resolve("reports-" + out.getFileName()), params);
     }
@@ -191,6 +192,48 @@ class AdapterVectorsTest {
                 .contains("CONSENT_NOT_IN_MANIFEST=3");
     }
 
+    // ------------------------------------------------------------------------------------------------ v6 ids written once
+
+    private static Map<String, String> v6Params() throws URISyntaxException {
+        return Map.of("identity-studies", vectorDir("v6").resolve("inputs/global_allconcepts_identity_studies.csv").toString());
+    }
+
+    @Test
+    void v6_ids_written_once_are_routed_to_the_studies_the_identity_report_lists() throws Exception {
+        assertMatchesVector("v6", v6Params());
+        Path out = tmp.resolve("v6-out");
+        // a study-A id never lands in the patient's study-B partition
+        assertThat(AdapterTestSupport.outputRows(out)).filteredOn(r -> r.contains("SAMP-3-A")).hasSize(1)
+                .allMatch(r -> r.startsWith("\"phs000000.c1\","));
+        assertThat(AdapterTestSupport.outputRows(out)).filteredOn(r -> r.contains("SAMP-3-B")).hasSize(1)
+                .allMatch(r -> r.startsWith("\"phs999999.c1\","));
+        assertThat(AdapterTestSupport.outputRows(out)).filteredOn(r -> r.contains("SUBJ-3")).hasSize(2);
+        JsonNode report = AdapterTestSupport.json(out.resolve("report.json"));
+        JsonNode id = report.get("identityStudies");
+        assertThat(id.get("given").asBoolean()).isTrue();
+        assertThat(id.get("md5").asText()).hasSize(32).isEqualTo(md5Of(vectorDir("v6").resolve("inputs/global_allconcepts_identity_studies.csv")));
+        assertThat(id.get("versionId").asText()).isNotBlank();
+        assertThat(id.get("rowsRead").asInt()).isEqualTo(6);
+        assertThat(id.get("rowsKept").asInt()).isEqualTo(6);
+        assertThat(id.get("idRowRouting").asText()).isEqualTo("by-study-ids");
+        assertThat(id.get("warning").isNull()).isTrue();
+        assertThat(AdapterTestSupport.json(out.resolve("split_manifest.json")).at("/identityStudies/md5").asText()).isEqualTo(id.get("md5").asText());
+        assertThat(report.at("/droppedDetail/duplicateIdRows").asInt()).isZero();
+    }
+
+    @Test
+    void v6_without_the_identity_report_stops_as_the_adapter_did_before() throws Exception {
+        JsonNode c = expectedReport(vectorDir("v6")).at("/cases/no-identity-studies");
+        Outcome o = run(vectorDir("v6").resolve("inputs"), "allConcepts_manifest.csv", Map.of(), tmp.resolve("o"));
+        assertThat(o.exit()).isEqualTo(c.get("exit").asInt());
+        assertThat(o.message()).contains(c.get("message").asText()).contains("--identity-studies");
+        assertThat(Files.exists(tmp.resolve("o/split_manifest.json"))).isFalse();
+    }
+
+    private static String md5Of(Path f) throws Exception {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("MD5").digest(Files.readAllBytes(f)));
+    }
+
     // ------------------------------------------------------------------------------------------------ v3 refusals
 
     @Test
@@ -287,7 +330,7 @@ class AdapterVectorsTest {
 
     @Test
     void the_expected_files_are_pinned_by_their_sha256sums() throws Exception {
-        for (String name : List.of("v1", "v2", "v3", "v4", "v5")) {
+        for (String name : List.of("v1", "v2", "v3", "v4", "v5", "v6")) {
             Path v = vectorDir(name);
             List<String> sums = Files.readAllLines(v.resolve("SHA256SUMS"));
             assertThat(sums).as(name).hasSize(2);
@@ -304,7 +347,7 @@ class AdapterVectorsTest {
 
     @Test
     void the_vectors_hold_only_the_placeholder_accessions() throws Exception {
-        for (String name : List.of("v1", "v2", "v3", "v4", "v5")) {
+        for (String name : List.of("v1", "v2", "v3", "v4", "v5", "v6", "v7")) {
             try (var files = Files.walk(vectorDir(name))) {
                 for (Path f : (Iterable<Path>) files.filter(Files::isRegularFile)::iterator) {
                     String text = Files.readString(f);

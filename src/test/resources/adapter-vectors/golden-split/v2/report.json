@@ -1,0 +1,126 @@
+{
+  "status" : "ok",
+  "failures" : [ ],
+  "job" : "adapt-allconcepts-csvloader",
+  "input" : {
+    "md5" : "d986b3633b094bdab0df39891b32445d",
+    "rowCount" : 2
+  },
+  "options" : {
+    "studies" : [ ],
+    "maxRejectFraction" : 0.5,
+    "allowConsentCodes" : [ ],
+    "multiStudyIds" : "copy",
+    "foreignStudyRows" : "reject",
+    "unmatchedConsentRows" : "reject",
+    "zeroTimestamps" : "blank"
+  },
+  "rows" : {
+    "input" : 18,
+    "globalCopies" : 0,
+    "written" : 9,
+    "rejected" : 5,
+    "dropped" : 4,
+    "balanced" : true
+  },
+  "rejects" : {
+    "total" : 5,
+    "byCode" : {
+      "BAD_TIMESTAMP" : 1,
+      "EMBEDDED_LINE_BREAK" : 1,
+      "MALFORMED_RECORD" : 1,
+      "NON_CANONICAL_PATH" : 1,
+      "NUMERIC_NVAL" : 1
+    },
+    "byFile" : {
+      "phs123456.c1" : 5
+    },
+    "linesNotKeptAfterCap" : 0
+  },
+  "multiStudyPatients" : 0,
+  "patientsWithConsents" : 2,
+  "consentCodesSeen" : [ "1" ],
+  "warnings" : [ "2 header line(s) dropped", "1 global row(s) of patients with no consent in scope dropped", "5 row(s) rejected, within --max-reject-fraction=0.5", "3 ISO timestamp(s) converted to epoch milliseconds" ],
+  "droppedDetail" : {
+    "headers" : 2,
+    "blankLines" : 1,
+    "mergedIdRows" : 0,
+    "duplicateIdRows" : 0,
+    "globalNoConsent" : 1,
+    "excludedStudy" : 0,
+    "studyNotHeld" : 0,
+    "foreignStudy" : 0,
+    "consentNotInManifest" : 0
+  },
+  "timestamps" : {
+    "convertedFromIso" : 3,
+    "writtenEmptyBecauseZero" : 6
+  },
+  "rejectExamples" : {
+    "phs123456.c1 BAD_TIMESTAMP" : "record 7: timestamp must be empty, an integer or an ISO-8601 date or date-time",
+    "phs123456.c1 EMBEDDED_LINE_BREAK" : "record 5: a field holds a line break (the runner counts lines and records, which must be equal)",
+    "phs123456.c1 MALFORMED_RECORD" : "record 10: the line is not one CSV record (an unterminated quote, or text after a closing quote)",
+    "phs123456.c1 NON_CANONICAL_PATH" : "record 8: concept path must start with a delimiter (µ or \\)",
+    "phs123456.c1 NUMERIC_NVAL" : "record 4: numeric value is not empty and not a finite number"
+  },
+  "global" : {
+    "uri" : "global_AllConcepts.csv",
+    "versionId" : "",
+    "md5" : "d6a6d3764ed54bafbd27da6d331c9082",
+    "rowsRead" : 8,
+    "written" : 5,
+    "copies" : 0,
+    "rejected" : 0,
+    "dropped" : {
+      "headers" : 1,
+      "blankLines" : 1,
+      "mergedIdRows" : 0,
+      "duplicateIdRows" : 0,
+      "globalNoConsent" : 1,
+      "excludedStudy" : 0,
+      "studyNotHeld" : 0,
+      "foreignStudy" : 0,
+      "consentNotInManifest" : 0
+    },
+    "consentsNotInManifest" : { },
+    "balanced" : true
+  },
+  "partitions" : [ {
+    "name" : "phs123456.c1",
+    "kind" : "study",
+    "study" : "phs123456",
+    "consentCode" : "1",
+    "file" : "phs123456.c1-allConcepts.csv",
+    "source" : {
+      "md5" : "0e8d8e0ae51caa747972710c259b931a",
+      "versionId" : "",
+      "uri" : "phs123456_c1_allConcepts_MERGED.csv"
+    },
+    "rows" : 9,
+    "patients" : 2,
+    "rowsRead" : 10,
+    "rowsWrittenFromPartition" : 4,
+    "rowsWrittenFromGlobal" : 5,
+    "rejected" : 5,
+    "rejectedByCode" : {
+      "BAD_TIMESTAMP" : 1,
+      "EMBEDDED_LINE_BREAK" : 1,
+      "MALFORMED_RECORD" : 1,
+      "NON_CANONICAL_PATH" : 1,
+      "NUMERIC_NVAL" : 1
+    },
+    "dropped" : {
+      "headers" : 1,
+      "blankLines" : 0,
+      "mergedIdRows" : 0,
+      "duplicateIdRows" : 0,
+      "globalNoConsent" : 0,
+      "excludedStudy" : 0,
+      "studyNotHeld" : 0,
+      "foreignStudy" : 0,
+      "consentNotInManifest" : 0
+    },
+    "foreignStudyNodes" : { },
+    "balanced" : true
+  } ]
+}

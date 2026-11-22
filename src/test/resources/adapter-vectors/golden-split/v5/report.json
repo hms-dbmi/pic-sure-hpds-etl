@@ -1,0 +1,153 @@
+{
+  "status" : "ok",
+  "failures" : [ ],
+  "job" : "adapt-allconcepts-csvloader",
+  "input" : {
+    "md5" : "7b7a7f8385bbd9de4168469ec1742b3c",
+    "rowCount" : 3
+  },
+  "options" : {
+    "studies" : [ ],
+    "maxRejectFraction" : 0.1,
+    "allowConsentCodes" : [ ],
+    "multiStudyIds" : "copy",
+    "foreignStudyRows" : "drop",
+    "unmatchedConsentRows" : "drop",
+    "zeroTimestamps" : "blank"
+  },
+  "rows" : {
+    "input" : 13,
+    "globalCopies" : 0,
+    "written" : 4,
+    "rejected" : 1,
+    "dropped" : 8,
+    "balanced" : true
+  },
+  "rejects" : {
+    "total" : 1,
+    "byCode" : {
+      "EMBEDDED_LINE_BREAK" : 1
+    },
+    "byFile" : {
+      "phs000000.c1" : 1
+    },
+    "linesNotKeptAfterCap" : 0
+  },
+  "multiStudyPatients" : 0,
+  "patientsWithConsents" : 2,
+  "consentCodesSeen" : [ "1" ],
+  "warnings" : [ "3 row(s) of phs000000.c1 under another study's tree dropped (first nodes: phs999999 (2), phs123456 (1)); --foreign-study-rows=drop, they are not loaded", "2 row(s) of phs999999.c1 under another study's tree dropped (first nodes: phs000000 (2)); --foreign-study-rows=drop, they are not loaded", "3 global _consents row(s) naming no partition of the manifest dropped (top consents: phs000000.c0 (2), phs999999.c0 (1)); --unmatched-consent-rows=drop", "1 row(s) rejected, within --max-reject-fraction=0.1" ],
+  "droppedDetail" : {
+    "headers" : 0,
+    "blankLines" : 0,
+    "mergedIdRows" : 0,
+    "duplicateIdRows" : 0,
+    "globalNoConsent" : 0,
+    "excludedStudy" : 0,
+    "studyNotHeld" : 0,
+    "foreignStudy" : 5,
+    "consentNotInManifest" : 3
+  },
+  "timestamps" : {
+    "convertedFromIso" : 0,
+    "writtenEmptyBecauseZero" : 4
+  },
+  "rejectExamples" : {
+    "phs000000.c1 EMBEDDED_LINE_BREAK" : "record 5: a field holds a line break (the runner counts lines and records, which must be equal)"
+  },
+  "global" : {
+    "uri" : "global_AllConcepts.csv",
+    "versionId" : "",
+    "md5" : "750a528c17bb5cd9bb17aa86add4d51e",
+    "rowsRead" : 5,
+    "written" : 2,
+    "copies" : 0,
+    "rejected" : 0,
+    "dropped" : {
+      "headers" : 0,
+      "blankLines" : 0,
+      "mergedIdRows" : 0,
+      "duplicateIdRows" : 0,
+      "globalNoConsent" : 0,
+      "excludedStudy" : 0,
+      "studyNotHeld" : 0,
+      "foreignStudy" : 0,
+      "consentNotInManifest" : 3
+    },
+    "consentsNotInManifest" : {
+      "phs000000.c0" : 2,
+      "phs999999.c0" : 1
+    },
+    "balanced" : true
+  },
+  "partitions" : [ {
+    "name" : "phs000000.c1",
+    "kind" : "study",
+    "study" : "phs000000",
+    "consentCode" : "1",
+    "file" : "phs000000.c1-allConcepts.csv",
+    "source" : {
+      "md5" : "42d9ed934b3a568c5aa7c4ec43100e0e",
+      "versionId" : "",
+      "uri" : "phs000000_c1_allConcepts_MERGED.csv"
+    },
+    "rows" : 2,
+    "patients" : 1,
+    "rowsRead" : 5,
+    "rowsWrittenFromPartition" : 1,
+    "rowsWrittenFromGlobal" : 1,
+    "rejected" : 1,
+    "rejectedByCode" : {
+      "EMBEDDED_LINE_BREAK" : 1
+    },
+    "dropped" : {
+      "headers" : 0,
+      "blankLines" : 0,
+      "mergedIdRows" : 0,
+      "duplicateIdRows" : 0,
+      "globalNoConsent" : 0,
+      "excludedStudy" : 0,
+      "studyNotHeld" : 0,
+      "foreignStudy" : 3,
+      "consentNotInManifest" : 0
+    },
+    "foreignStudyNodes" : {
+      "phs123456" : 1,
+      "phs999999" : 2
+    },
+    "balanced" : true
+  }, {
+    "name" : "phs999999.c1",
+    "kind" : "study",
+    "study" : "phs999999",
+    "consentCode" : "1",
+    "file" : "phs999999.c1-allConcepts.csv",
+    "source" : {
+      "md5" : "3aa424f5fe826d873c4de6b901cb5774",
+      "versionId" : "",
+      "uri" : "phs999999_c1_allConcepts_MERGED.csv"
+    },
+    "rows" : 2,
+    "patients" : 1,
+    "rowsRead" : 3,
+    "rowsWrittenFromPartition" : 1,
+    "rowsWrittenFromGlobal" : 1,
+    "rejected" : 0,
+    "rejectedByCode" : { },
+    "dropped" : {
+      "headers" : 0,
+      "blankLines" : 0,
+      "mergedIdRows" : 0,
+      "duplicateIdRows" : 0,
+      "globalNoConsent" : 0,
+      "excludedStudy" : 0,
+      "studyNotHeld" : 0,
+      "foreignStudy" : 2,
+      "consentNotInManifest" : 0
+    },
+    "foreignStudyNodes" : {
+      "phs000000" : 2
+    },
+    "balanced" : true
+  } ]
+}

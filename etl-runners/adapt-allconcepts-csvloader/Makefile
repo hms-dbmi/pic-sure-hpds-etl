@@ -5,6 +5,7 @@
 #   TF_VAR_run_id               required
 #   TF_VAR_manifest_uri         required  s3:// URI of allConcepts_manifest.csv (versioned bucket)
 #   TF_VAR_output_uri           required  EMPTY s3:// prefix, never under avillach-73-bdcatalyst-etl
+#   TF_VAR_identity_studies     required  s3:// URI of the identity report, or none (no report; see docs/ADAPT_ALLCONCEPTS_CSVLOADER.md)
 #   TF_VAR_studies              optional  comma-separated study ids
 #   TF_VAR_max_reject_fraction  optional  default 0
 #   TF_VAR_allow_consent_codes  optional  comma-separated consent codes
@@ -15,6 +16,7 @@
 #
 # Run locally:
 #   export TF_VAR_run_id=local-1 TF_VAR_manifest_uri=s3://bucket/data/allConcepts_manifest.csv \
+#          TF_VAR_identity_studies=s3://bucket/data/global_allconcepts_identity_studies.csv \
 #          TF_VAR_output_uri=s3://bucket/data/transforms/adapted/local-1/ TF_VAR_name_suffix=local1
 #   make preflight package run fetch-reports validate
 #

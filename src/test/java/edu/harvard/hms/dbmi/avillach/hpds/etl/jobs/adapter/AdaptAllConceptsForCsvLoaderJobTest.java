@@ -91,6 +91,7 @@ class AdaptAllConceptsForCsvLoaderJobTest {
         Map<String, String> params = new LinkedHashMap<>();
         params.put("manifest", MANIFEST);
         params.put("output", out.toString());
+        params.put("global-mode", "split"); // most tests are about the study partitions; the modes have their own tests
         for (int i = 0; i < kv.length; i += 2) {
             params.put(kv[i], kv[i + 1]);
         }
@@ -404,6 +405,325 @@ class AdaptAllConceptsForCsvLoaderJobTest {
         assertThat(r.at("/droppedDetail/duplicateIdRows").asInt()).isEqualTo(1); // the third occurrence
         assertThat(r.at("/rows/balanced").asBoolean()).isTrue();
         assertThat(r.at("/multiStudyPatients").asInt()).isEqualTo(1);
+    }
+
+    // ------------------------------------------------------------------------------------------------ global modes
+
+    @Test
+    void by_default_the_global_partition_is_uploaded_after_the_study_partitions_and_before_the_split_manifest() throws IOException {
+        simple();
+        Outcome o = AdapterTestSupport.run(job, reports, Map.of("manifest", MANIFEST, "output", out.toString()));
+
+        assertThat(o.exit()).as(o.message()).isZero();
+        assertThat(written).containsExactly("phs000000.c1-allConcepts.csv", "global-allConcepts.csv", "report.json", "split_manifest.json");
+        assertThat(AdapterTestSupport.contractProblems(out, true)).isEmpty();
+        assertThat(AdapterTestSupport.runnerContractProblems(out)).as("the runner as vendored refuses the kind global").isNotEmpty();
+        assertThat(o.result().getMetrics()).containsEntry("globalMode", "both").containsEntry("rowsInGlobalPartition", 3L)
+                .containsEntry("balanced", true);
+    }
+
+    @Test
+    void with_global_mode_a_study_partition_may_hold_data_rows_only_but_needs_at_least_one() throws IOException {
+        file("global", "global.csv", lines(q(1, C, "", "phs000000.c1", 0), q(2, C, "", "phs999999.c1", 0)));
+        file("phs000000.c1", "c1.csv", lines(q(1, AGE0, "40", "", 0)));
+        file("phs999999.c1", "d1.csv", lines()); // patient 2 has a consent and no data row
+        publishManifest();
+
+        // split and both: the consent row is in the partition, so it is not empty
+        assertThat(run().exit()).isZero();
+        Path both = tmp.resolve("both");
+        assertThat(AdapterTestSupport.run(job, reports, Map.of("manifest", MANIFEST, "output", both.toString(), "global-mode", "both")).exit()).isZero();
+
+        // global: the partition has no data row, which the runner cannot load
+        Path global = tmp.resolve("global");
+        Outcome o = AdapterTestSupport.run(job, reports, Map.of("manifest", MANIFEST, "output", global.toString(), "global-mode", "global"));
+        assertThat(o.exit()).isEqualTo(3);
+        assertThat(o.message()).contains("EMPTY_PARTITION: phs999999.c1 ended with 0 data rows");
+        assertThat(Files.exists(global.resolve("split_manifest.json"))).isFalse();
+    }
+
+    @Test
+    void with_global_mode_a_study_partition_with_data_rows_is_fine_without_any_global_row_in_it() throws IOException {
+        simple();
+        Path global = tmp.resolve("global");
+
+        Outcome o = AdapterTestSupport.run(job, reports, Map.of("manifest", MANIFEST, "output", global.toString(), "global-mode", "global"));
+
+        assertThat(o.exit()).as(o.message()).isZero();
+        assertThat(Files.readAllLines(global.resolve("phs000000.c1-allConcepts.csv"))).containsExactly(q(1, AGE0, "40", "", ""), q(2, AGE0, "41", "", ""));
+        assertThat(Files.readAllLines(global.resolve("global-allConcepts.csv"))).hasSize(3);
+        JsonNode m = AdapterTestSupport.json(global.resolve("split_manifest.json"));
+        assertThat(m.at("/partitions/0/rows").asInt()).isEqualTo(2);
+        assertThat(m.at("/partitions/1/name").asText()).isEqualTo("global");
+        assertThat(m.at("/partitions/1/rows").asInt()).isEqualTo(3);
+        assertThat(m.at("/rows/globalCopies").asInt()).isZero();
+        assertThat(AdapterTestSupport.json(global.resolve("report.json")).at("/rows/balanced").asBoolean()).isTrue();
+    }
+
+    @Test
+    void in_every_mode_the_rows_balance_with_rejects_drops_and_a_patient_in_two_studies() throws IOException {
+        file("global", "global.csv", lines(
+                q(1, C, "", "phs000000.c1", 0), q(1, C, "", "phs999999.c1", 0), q(1, SUBJ, "", "SUBJ", 0),
+                q(1, "µ_studies_consentsµphs000000µ", "", "TRUE", 0), q(1, "µ_studies_consentsµphs999999µ", "", "TRUE", 0),
+                q(3, C, "", "phs000000.c1", 0), q(3, SUBJ, "", "X", 0), q(9, SUBJ, "", "NOCONSENT", 0),
+                q(9, "µ_unknownµ", "", "x", 0), q(3, C, "", "phs123456.c1", 0)));
+        file("phs000000.c1", "c1.csv", lines(q(1, AGE0, "40", "", 0), q(3, AGE0, "x1", "", 0), q(3, AGE9, "1", "", 0)));
+        file("phs999999.c1", "d1.csv", lines(q(1, AGE9, "41", "", 0)));
+        publishManifest();
+        identity(idRow(SUBJ, 1, "SUBJ", "phs000000"));
+
+        for (String mode : List.of("split", "global", "both")) {
+            Path o = tmp.resolve(mode);
+            Outcome r = AdapterTestSupport.run(job, reports, Map.of("manifest", MANIFEST, "output", o.toString(), "global-mode", mode,
+                    "identity-studies", IDENTITY, "max-reject-fraction", "1", "foreign-study-rows", "drop", "unmatched-consent-rows", "drop"));
+            assertThat(r.exit()).as(mode + ": " + r.message()).isZero();
+            JsonNode report = AdapterTestSupport.json(o.resolve("report.json"));
+            assertThat(report.at("/rows/balanced").asBoolean()).as(mode).isTrue();
+            assertThat(report.at("/global/balanced").asBoolean()).as(mode).isTrue();
+            assertThat(report.at("/rows/rejected").asInt()).as(mode).isPositive();
+            assertThat(report.at("/rows/dropped").asInt()).as(mode).isPositive();
+            assertThat(AdapterTestSupport.contractProblems(o, !mode.equals("split"))).as(mode).isEmpty();
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------ identity report
+
+    private static final String SUBJ = "µ_source_subject_idµ";
+    private static final String SAMP = "µ_source_sample_idµ";
+    private static final String IDENTITY = BASE + "identity.csv";
+    private static final String IDENTITY_HEADER = "concept,hpds_id,value,study_count,study_ids";
+
+    private static String idRow(String concept, int patient, String value, String studies) {
+        return "\"" + concept + "\"," + patient + ",\"" + value + "\"," + studies.split(";").length + ",\"" + studies + "\"";
+    }
+
+    private String identity(String... rows) {
+        return src.put(IDENTITY, IDENTITY_HEADER + "\n" + String.join("\n", rows) + "\n");
+    }
+
+    /** Patient 1 in phs000000.c1 and phs999999.c1; each id row written once, as the current generator does. */
+    private void idsWrittenOnce() {
+        file("global", "global.csv", lines(
+                q(1, SAMP, "", "S0", 0), q(1, SUBJ, "", "SUBJ", 0), q(1, SAMP, "", "S9", 0),
+                q(1, C, "", "phs000000.c1", 0), q(1, C, "", "phs999999.c1", 0),
+                q(2, C, "", "phs000000.c1", 0), q(2, SUBJ, "", "ONLY0", 0)));
+        file("phs000000.c1", "c1.csv", lines(q(1, AGE0, "40", "", 0), q(2, AGE0, "41", "", 0)));
+        file("phs999999.c1", "d1.csv", lines(q(1, AGE9, "41", "", 0)));
+        publishManifest();
+    }
+
+    @Test
+    void with_the_identity_report_each_id_row_goes_only_to_the_partitions_of_its_studies() throws IOException {
+        idsWrittenOnce();
+        String version = identity(idRow(SAMP, 1, "S0", "phs000000"), idRow(SUBJ, 1, "SUBJ", "phs000000;phs999999"),
+                idRow(SAMP, 1, "S9", "phs999999"), idRow(SUBJ, 2, "ONLY0", "phs000000"));
+
+        Outcome o = run("identity-studies", IDENTITY);
+
+        assertThat(o.exit()).as(o.message()).isZero();
+        assertThat(AdapterTestSupport.outputRows(out)).filteredOn(r -> r.contains("S0")).containsExactly(q("phs000000.c1", 1, SAMP, "", "S0", ""));
+        assertThat(AdapterTestSupport.outputRows(out)).filteredOn(r -> r.contains("S9")).containsExactly(q("phs999999.c1", 1, SAMP, "", "S9", ""));
+        assertThat(AdapterTestSupport.outputRows(out)).filteredOn(r -> r.contains("\"SUBJ\"")).hasSize(2);
+        // patient 2 is in one study: its id row is in the report, which decides for every patient
+        assertThat(AdapterTestSupport.outputRows(out)).contains(q("phs000000.c1", 2, SUBJ, "", "ONLY0", ""));
+        JsonNode r = AdapterTestSupport.json(out.resolve("report.json"));
+        assertThat(r.at("/rows/balanced").asBoolean()).isTrue();
+        assertThat(r.at("/rows/globalCopies").asInt()).isEqualTo(1);
+        assertThat(r.at("/identityStudies/versionId").asText()).isEqualTo(version);
+        assertThat(r.at("/identityStudies/md5").asText()).isEqualTo(InMemoryVersionedObjectSource.md5(
+                IDENTITY_HEADER + "\n" + String.join("\n", idRow(SAMP, 1, "S0", "phs000000"), idRow(SUBJ, 1, "SUBJ", "phs000000;phs999999"),
+                        idRow(SAMP, 1, "S9", "phs999999"), idRow(SUBJ, 2, "ONLY0", "phs000000")) + "\n"));
+        assertThat(r.at("/identityStudies/rowsRead").asInt()).isEqualTo(4);
+        assertThat(r.at("/identityStudies/rowsKept").asInt()).isEqualTo(4);
+        assertThat(o.warnings()).noneMatch(w -> w.contains("identity-studies"));
+    }
+
+    @Test
+    void the_same_input_without_the_identity_report_stops_because_the_ids_are_not_once_per_study() throws IOException {
+        idsWrittenOnce();
+
+        Outcome o = run();
+
+        assertThat(o.exit()).isEqualTo(3);
+        assertThat(o.message()).contains("ID_ROWS_NOT_PATIENT_LEVEL");
+    }
+
+    @Test
+    void an_id_row_that_the_report_does_not_list_is_rejected_and_never_written() throws IOException {
+        idsWrittenOnce();
+        identity(idRow(SAMP, 1, "S0", "phs000000"), idRow(SUBJ, 1, "SUBJ", "phs000000;phs999999"), idRow(SUBJ, 2, "ONLY0", "phs000000"));
+
+        Outcome strict = run("identity-studies", IDENTITY);
+        assertThat(strict.exit()).isEqualTo(3);
+        assertThat(strict.message()).contains("REJECT_FRACTION_EXCEEDED").contains("ID_ROW_NOT_IN_IDENTITY_STUDIES=1");
+
+        Outcome o = run("identity-studies", IDENTITY, "max-reject-fraction", "0.5");
+        assertThat(o.exit()).as(o.message()).isZero();
+        assertThat(AdapterTestSupport.outputRows(out)).noneMatch(r -> r.contains("S9"));
+        JsonNode r = AdapterTestSupport.json(out.resolve("report.json"));
+        assertThat(r.at("/rejects/byCode/ID_ROW_NOT_IN_IDENTITY_STUDIES").asInt()).isEqualTo(1);
+        assertThat(r.at("/rows/balanced").asBoolean()).isTrue();
+    }
+
+    @Test
+    void a_repeated_id_row_is_a_duplicate_when_the_report_says_it_is_written_once() throws IOException {
+        file("global", "global.csv", lines(
+                q(1, C, "", "phs000000.c1", 0), q(1, C, "", "phs999999.c1", 0),
+                q(1, SUBJ, "", "SUBJ", 0), q(1, SUBJ, "", "SUBJ", 0), q(1, SUBJ, "", "SUBJ", 0)));
+        file("phs000000.c1", "c1.csv", lines(q(1, AGE0, "40", "", 0)));
+        file("phs999999.c1", "d1.csv", lines(q(1, AGE9, "41", "", 0)));
+        publishManifest();
+        identity(idRow(SUBJ, 1, "SUBJ", "phs000000"));
+
+        Outcome o = run("identity-studies", IDENTITY);
+
+        assertThat(o.exit()).as(o.message()).isZero();
+        assertThat(AdapterTestSupport.outputRows(out)).filteredOn(r -> r.contains(SUBJ)).containsExactly(q("phs000000.c1", 1, SUBJ, "", "SUBJ", ""));
+        JsonNode r = AdapterTestSupport.json(out.resolve("report.json"));
+        assertThat(r.at("/droppedDetail/duplicateIdRows").asInt()).isEqualTo(2);
+        assertThat(r.at("/droppedDetail/mergedIdRows").asInt()).isZero();
+        assertThat(r.at("/rows/balanced").asBoolean()).isTrue();
+        assertThat(o.warnings()).anyMatch(w -> w.contains("occur more often than once per study"));
+    }
+
+    @Test
+    void a_study_the_report_lists_but_the_patient_does_not_hold_or_that_studies_left_out_drops_the_row() throws IOException {
+        idsWrittenOnce();
+        identity(idRow(SAMP, 1, "S0", "phs123456"), idRow(SUBJ, 1, "SUBJ", "phs000000;phs999999"), idRow(SAMP, 1, "S9", "phs999999"),
+                idRow(SUBJ, 2, "ONLY0", "phs000000"));
+
+        Outcome o = run("identity-studies", IDENTITY);
+        assertThat(o.exit()).as(o.message()).isZero();
+        assertThat(AdapterTestSupport.outputRows(out)).noneMatch(r -> r.contains("\"S0\""));
+        JsonNode r = AdapterTestSupport.json(out.resolve("report.json"));
+        assertThat(r.at("/droppedDetail/studyNotHeld").asInt()).isEqualTo(1);
+        assertThat(r.at("/rows/balanced").asBoolean()).isTrue();
+
+        Path again = tmp.resolve("again");
+        Outcome one = AdapterTestSupport.run(job, tmp.resolve("reports2"), Map.of("manifest", MANIFEST, "output", again.toString(),
+                "global-mode", "split", "identity-studies", IDENTITY, "studies", "phs000000"));
+        assertThat(one.exit()).as(one.message()).isZero();
+        assertThat(AdapterTestSupport.outputRows(again)).noneMatch(x -> x.contains("\"S9\""));
+        assertThat(AdapterTestSupport.json(again.resolve("report.json")).at("/droppedDetail/excludedStudy").asInt()).isPositive();
+        assertThat(AdapterTestSupport.json(again.resolve("report.json")).at("/rows/balanced").asBoolean()).isTrue();
+    }
+
+    @Test
+    void the_identity_report_is_read_by_the_version_pinned_at_the_start_and_must_not_move() throws IOException {
+        idsWrittenOnce();
+        identity(idRow(SAMP, 1, "S0", "phs000000"), idRow(SUBJ, 1, "SUBJ", "phs000000;phs999999"), idRow(SAMP, 1, "S9", "phs999999"),
+                idRow(SUBJ, 2, "ONLY0", "phs000000"));
+        src.beforeOpen = opened -> {
+            if (opened.startsWith(IDENTITY)) {
+                src.put(IDENTITY, IDENTITY_HEADER + "\n");
+            }
+        };
+
+        Outcome o = run("identity-studies", IDENTITY);
+
+        assertThat(src.opened).contains(IDENTITY + "#v1");
+        assertThat(o.exit()).isEqualTo(3);
+        assertThat(o.message()).contains("IDENTITY_STUDIES_CHANGED").contains("v1").contains("v2");
+        assertThat(outputIsEmpty()).isTrue();
+    }
+
+    @Test
+    void an_identity_report_that_is_missing_or_not_in_the_documented_form_stops_the_run() throws IOException {
+        idsWrittenOnce();
+
+        Outcome missing = run("identity-studies", IDENTITY);
+        assertThat(missing.exit()).isEqualTo(5);
+        assertThat(missing.message()).contains("identity report does not exist");
+
+        src.put(IDENTITY, "concept,hpds_id,value\n");
+        Outcome header = run("identity-studies", IDENTITY);
+        assertThat(header.exit()).isEqualTo(3);
+        assertThat(header.message()).contains("IDENTITY_STUDIES_FORMAT").contains("header");
+
+        src.put(IDENTITY, IDENTITY_HEADER + "\n\"" + SUBJ + "\",1,\"SUBJ\",3,\"phs000000;phs999999\"\n");
+        Outcome count = run("identity-studies", IDENTITY);
+        assertThat(count.exit()).isEqualTo(3);
+        assertThat(count.message()).contains("IDENTITY_STUDIES_FORMAT").contains("study_count");
+
+        src.put(IDENTITY, IDENTITY_HEADER + "\n\"x\",one,\"SUBJ\",1,\"phs000000\"\n");
+        assertThat(run("identity-studies", IDENTITY).message()).contains("IDENTITY_STUDIES_FORMAT");
+        assertThat(outputIsEmpty()).isTrue();
+    }
+
+    @Test
+    void a_study_listed_twice_in_one_study_ids_is_a_format_error_and_the_order_of_studies_does_not_matter() throws IOException {
+        idsWrittenOnce();
+
+        src.put(IDENTITY, IDENTITY_HEADER + "\n\"" + SUBJ + "\",1,\"SUBJ\",2,\"phs000000;phs000000\"\n");
+        Outcome twice = run("identity-studies", IDENTITY);
+        assertThat(twice.exit()).isEqualTo(3);
+        assertThat(twice.message()).contains("IDENTITY_STUDIES_FORMAT").contains("lists a study twice");
+
+        // the same id row listed twice with the same studies in another order is one row, not a conflict
+        identity(idRow(SAMP, 1, "S0", "phs000000"), idRow(SUBJ, 1, "SUBJ", "phs000000;phs999999"), idRow(SUBJ, 1, "SUBJ", "phs999999;phs000000"),
+                idRow(SAMP, 1, "S9", "phs999999"), idRow(SUBJ, 2, "ONLY0", "phs000000"));
+        Outcome o = run("identity-studies", IDENTITY);
+        assertThat(o.exit()).as(o.message()).isZero();
+        assertThat(AdapterTestSupport.json(out.resolve("report.json")).at("/identityStudies/rowsKept").asInt()).isEqualTo(4);
+    }
+
+    @Test
+    void without_the_identity_report_an_id_row_of_a_single_study_patient_is_counted_and_warned() throws IOException {
+        String subj = "µ_source_subject_idµ";
+        file("global", "global.csv", lines(q(1, C, "", "phs000000.c1", 0), q(1, subj, "", "A", 0), q(1, C, "", "phs999999.c0", 0),
+                q(2, C, "", "phs000000.c1", 0), q(2, subj, "", "B", 0), q(3, C, "", "phs999999.c1", 0)));
+        file("phs000000.c1", "c1.csv", lines(q(1, AGE0, "40", "", 0), q(2, AGE0, "41", "", 0)));
+        file("phs999999.c1", "d1.csv", lines(q(3, AGE9, "41", "", 0)));
+        publishManifest();
+
+        Outcome o = run("unmatched-consent-rows", "drop");
+
+        assertThat(o.exit()).as(o.message()).isZero();
+        assertThat(o.warnings()).anyMatch(w -> w.startsWith("2 source-id row(s) were written without an identity report (0 of them"));
+        JsonNode id = AdapterTestSupport.json(out.resolve("report.json")).get("identityStudies");
+        assertThat(id.get("idRowsWrittenWithoutReport").asInt()).isEqualTo(2);
+        assertThat(id.get("idRowsCopiedWithoutReport").asInt()).isZero();
+    }
+
+    @Test
+    void without_the_identity_report_copying_patient_level_ids_is_reported_as_a_warning() throws IOException {
+        String subj = "µ_source_subject_idµ";
+        file("global", "global.csv", lines(
+                q(1, C, "", "phs000000.c1", 0), q(1, subj, "", "A", 0),
+                q(1, C, "", "phs999999.c1", 0), q(1, subj, "", "A", 0)));
+        file("phs000000.c1", "c1.csv", lines(q(1, AGE0, "40", "", 0)));
+        file("phs999999.c1", "d1.csv", lines(q(1, AGE9, "41", "", 0)));
+        publishManifest();
+
+        Outcome o = run();
+
+        assertThat(o.exit()).as(o.message()).isZero();
+        assertThat(o.warnings()).anyMatch(w -> w.startsWith("1 source-id row(s) were written without an identity report (1 of them of patients in several studies")
+                && w.contains("no --identity-studies report was given"));
+        JsonNode id = AdapterTestSupport.json(out.resolve("report.json")).get("identityStudies");
+        assertThat(id.get("given").asBoolean()).isFalse();
+        assertThat(id.get("idRowRouting").asText()).isEqualTo("copy-to-every-partition");
+        assertThat(id.get("idRowsCopiedWithoutReport").asInt()).isEqualTo(1);
+        assertThat(id.get("idRowsWrittenWithoutReport").asInt()).isEqualTo(1);
+        assertThat(id.get("warning").asText()).contains("no --identity-studies report was given");
+        // and with the report given the copy note is gone (the id row that was written once per study is now a repeat, merged)
+        Path again = tmp.resolve("again");
+        identity(idRow(subj, 1, "A", "phs000000;phs999999"));
+        Outcome with = AdapterTestSupport.run(job, tmp.resolve("reports2"), Map.of("manifest", MANIFEST, "output", again.toString(),
+                "global-mode", "split", "identity-studies", IDENTITY));
+        assertThat(with.exit()).as(with.message()).isZero();
+        assertThat(with.warnings()).noneMatch(w -> w.contains("--identity-studies"));
+    }
+
+    @Test
+    void refuse_still_stops_on_a_patient_in_two_studies_when_the_report_is_given() throws IOException {
+        idsWrittenOnce();
+        identity(idRow(SUBJ, 1, "SUBJ", "phs000000;phs999999"));
+
+        Outcome o = run("identity-studies", IDENTITY, "multi-study-ids", "refuse");
+
+        assertThat(o.exit()).isEqualTo(3);
+        assertThat(o.message()).contains("MULTI_STUDY_PATIENTS");
     }
 
     @Test

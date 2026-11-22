@@ -157,6 +157,14 @@ final class AdapterTestSupport {
      * The shell versions run in {@code etl-runners/adapt-allconcepts-csvloader/test/run-tests.sh} on the vendored scripts.
      */
     static List<String> runnerContractProblems(Path outputDir) throws IOException {
+        return contractProblems(outputDir, false);
+    }
+
+    /**
+     * The same checks, except that a partition of kind {@code global} (named {@code global}, file {@code global-allConcepts.csv}) is
+     * accepted when {@code allowGlobal}; the runner as vendored refuses that kind, so {@link #runnerContractProblems} does too.
+     */
+    static List<String> contractProblems(Path outputDir, boolean allowGlobal) throws IOException {
         List<String> problems = new ArrayList<>();
         JsonNode m = json(outputDir.resolve("split_manifest.json"));
         JsonNode parts = m.get("partitions");
@@ -173,8 +181,12 @@ final class AdapterTestSupport {
             if (!lower.add(n.toLowerCase())) {
                 problems.add("duplicate name " + n);
             }
-            if (!"study".equals(p.path("kind").asText())) {
+            String kind = p.path("kind").asText();
+            if (!"study".equals(kind) && !(allowGlobal && "global".equals(kind) && n.equals("global"))) {
                 problems.add(n + ": kind is not study");
+            }
+            if (allowGlobal && n.equals("global") != "global".equals(kind)) {
+                problems.add(n + ": the kind global is for the partition global, and only for it");
             }
             if (!(n + "-allConcepts.csv").equals(p.path("file").asText())) {
                 problems.add(n + ": file name");

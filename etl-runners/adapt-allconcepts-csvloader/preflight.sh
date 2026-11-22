@@ -7,6 +7,10 @@
 #   TF_VAR_manifest_uri         required   s3:// URI of allConcepts_manifest.csv
 #   TF_VAR_output_uri           required   s3:// prefix that must be empty
 #   TF_VAR_studies              optional   comma-separated study ids (the size check counts only these)
+#   TF_VAR_identity_studies     required   s3:// URI of global_allconcepts_identity_studies.csv, or the word none (the input's id rows are
+#                                          known to be patient-level: no report is passed, and an id row can reach a study it
+#                                          does not belong to). Empty is refused.
+#   TF_VAR_global_mode          optional   both (default) | split | global; the partition global is one more copy of the global file
 #   TF_VAR_root_volume_size     optional   runner root volume in GiB (default 500, as in variables.tf)
 #   AWS_REGION                  optional   default us-east-1
 #
@@ -15,9 +19,12 @@
 #     (avillach-73-bdcatalyst-etl anywhere in it) and holds no object yet
 #   - the manifest exists, its bucket is versioned, and this role can ListBucketVersions and
 #     GetObjectVersion there (the job reads every file by version id). One probe per run, not per file.
+#   - the identity report is given (an s3:// object in a versioned bucket that exists, as the job pins its current version) or
+#     the value is the explicit none; empty is refused
 #   - the runner's root volume can hold the output: the job writes its output once locally before uploading, so
 #     2 x (ContentLength of the in-scope manifest objects, global included) + 10 GiB of headroom (global rows
-#     copied into several partitions, the container image) must fit TF_VAR_root_volume_size GiB
+#     copied into several partitions, the container image) must fit TF_VAR_root_volume_size GiB; with global_mode both or
+#     global the partition global is one more copy of the global file, so that file's size is added once
 #
 # Exit: 0 clean | 10 clean but with warnings | 1 problems found
 set -uo pipefail
@@ -36,6 +43,7 @@ LEGACY_MARKER="avillach-73-bdcatalyst-etl"
 echo "Pre-flight: adapt-allconcepts-csvloader"
 echo "  manifest: $MANIFEST"
 echo "  output:   $OUTPUT"
+echo "  identity: $(trim "${TF_VAR_identity_studies:-}")"
 echo ""
 
 bucket_of() { local rest="${1#s3://}"; echo "${rest%%/*}"; }
@@ -87,12 +95,36 @@ else
     rm -f "$PROBE_ERR"
 fi
 
+# --- the identity report ----------------------------------------------------
+
+IDENTITY="$(trim "${TF_VAR_identity_studies:-}")"
+if [[ -z "$IDENTITY" ]]; then
+    fail "IDENTITY_STUDIES is required: the s3:// URI of the generator's global_allconcepts_identity_studies.csv, or the word none when the input's id rows are known to be patient-level. Without the report an id row can reach a study it does not belong to"
+elif [[ "$IDENTITY" == none ]]; then
+    note "IDENTITY_STUDIES=none: no identity report is used; an id row can reach a study it does not belong to unless the ids are patient-level"
+else
+    if [[ "$IDENTITY" != s3://*/?* ]]; then
+        fail "IDENTITY_STUDIES must be an s3:// URI (the job pins its version) or none, got: $IDENTITY"
+    else
+        IBUCKET="$(bucket_of "$IDENTITY")"
+        IKEY="$(key_of "$IDENTITY")"
+        IVERSIONING=$(aws s3api get-bucket-versioning --bucket "$IBUCKET" --region "$REGION" --query Status --output text 2>/dev/null || true)
+        check "identity report bucket '$IBUCKET' has versioning Enabled (is: ${IVERSIONING:-never enabled})" test "$IVERSIONING" = "Enabled"
+        check "identity report exists: $IDENTITY" aws s3api head-object --bucket "$IBUCKET" --key "$IKEY" --region "$REGION"
+    fi
+fi
+
 # --- the runner's disk ------------------------------------------------------
 
 # Sums the sizes of the objects the job will read. The manifest is read here only for its s3_uri and version_id
 # columns (simple CSV: quotes are stripped; a comma inside a quoted field is not supported).
 check_disk() {
-    local root_gib="${TF_VAR_root_volume_size:-500}" studies sum=0 n=0 part uri ver size b k study rows
+    local root_gib="${TF_VAR_root_volume_size:-500}" studies sum=0 n=0 part uri ver size b k study rows gsize=0 mode extra=0
+    mode="$(trim "${TF_VAR_global_mode:-both}")"
+    case "$mode" in
+        split|global|both) ;;
+        *) fail "GLOBAL_MODE must be split, global or both, got: $mode"; return ;;
+    esac
     studies=",$(trim "${TF_VAR_studies:-}"),"
     studies="${studies// /}"
     if [[ ! "$root_gib" =~ ^[0-9]+$ ]]; then
@@ -121,10 +153,13 @@ check_disk() {
         fi
         sum=$((sum + size))
         n=$((n + 1))
+        [[ "$part" != global ]] || gsize=$size
     done <<<"$rows"
-    local need=$((2 * sum + 10 * 1024 * 1024 * 1024)) have=$((root_gib * 1024 * 1024 * 1024))
-    note "in-scope objects: $n, $(awk -v b="$sum" 'BEGIN { printf "%.2f", b / 1073741824 }') GiB; need 2 x that + 10 GiB = $(awk -v b="$need" 'BEGIN { printf "%.2f", b / 1073741824 }') GiB; root volume: $root_gib GiB"
-    check "root volume ($root_gib GiB) holds 2 x the input ($sum bytes) + 10 GiB" test "$need" -le "$have"
+    [[ "$mode" == split ]] || extra=$gsize
+    local need=$((2 * sum + extra + 10 * 1024 * 1024 * 1024)) have=$((root_gib * 1024 * 1024 * 1024)) plus=""
+    [[ "$extra" -eq 0 ]] || plus=" + 1 copy of the global file ($(awk -v b="$extra" 'BEGIN { printf "%.2f", b / 1073741824 }') GiB, global mode $mode)"
+    note "in-scope objects: $n, $(awk -v b="$sum" 'BEGIN { printf "%.2f", b / 1073741824 }') GiB; need 2 x that$plus + 10 GiB = $(awk -v b="$need" 'BEGIN { printf "%.2f", b / 1073741824 }') GiB; root volume: $root_gib GiB"
+    check "root volume ($root_gib GiB) holds 2 x the input ($sum bytes)${plus} + 10 GiB" test "$need" -le "$have"
 }
 
 if [[ "$MANIFEST" == s3://*/* ]]; then

@@ -114,6 +114,27 @@ variable "allow_consent_codes" {
   description = "--allow-consent-codes: comma-separated consent codes accepted although they are not positive integers"
 }
 
+variable "global_mode" {
+  type        = string
+  default     = "both"
+  description = "--global-mode: split | global | both. Where the rows of the global file go: the study partitions, one partition named global, or both."
+
+  validation {
+    condition     = contains(["split", "global", "both"], var.global_mode)
+    error_message = "global_mode must be 'split', 'global' or 'both'."
+  }
+}
+
+variable "identity_studies" {
+  type        = string
+  description = "--identity-studies: s3:// URI of global_allconcepts_identity_studies.csv, the studies each source-id row applies to; or none (no report is passed, so an id row can reach a study it does not belong to unless the ids are patient-level). Required."
+
+  validation {
+    condition     = var.identity_studies == "none" || can(regex("^s3://[^/]+/.+", var.identity_studies))
+    error_message = "identity_studies must be an s3:// URI of the identity report, or none."
+  }
+}
+
 variable "multi_study_ids" {
   type        = string
   default     = "copy"

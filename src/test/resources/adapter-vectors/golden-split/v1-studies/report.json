@@ -1,0 +1,106 @@
+{
+  "status" : "ok",
+  "failures" : [ ],
+  "job" : "adapt-allconcepts-csvloader",
+  "input" : {
+    "md5" : "becfa442dbf72a66ebc9ac0c890da432",
+    "rowCount" : 4
+  },
+  "options" : {
+    "studies" : [ "phs999999" ],
+    "maxRejectFraction" : 0.0,
+    "allowConsentCodes" : [ ],
+    "multiStudyIds" : "copy",
+    "foreignStudyRows" : "reject",
+    "unmatchedConsentRows" : "reject",
+    "zeroTimestamps" : "blank"
+  },
+  "rows" : {
+    "input" : 26,
+    "globalCopies" : 0,
+    "written" : 12,
+    "rejected" : 0,
+    "dropped" : 14,
+    "balanced" : true
+  },
+  "rejects" : {
+    "total" : 0,
+    "byCode" : { },
+    "byFile" : { },
+    "linesNotKeptAfterCap" : 0
+  },
+  "multiStudyPatients" : 1,
+  "patientsWithConsents" : 4,
+  "consentCodesSeen" : [ "1", "2" ],
+  "warnings" : [ "12 global row(s) of studies left out by --studies dropped" ],
+  "droppedDetail" : {
+    "headers" : 0,
+    "blankLines" : 0,
+    "mergedIdRows" : 2,
+    "duplicateIdRows" : 0,
+    "globalNoConsent" : 0,
+    "excludedStudy" : 12,
+    "studyNotHeld" : 0,
+    "foreignStudy" : 0,
+    "consentNotInManifest" : 0
+  },
+  "timestamps" : {
+    "convertedFromIso" : 0,
+    "writtenEmptyBecauseZero" : 14
+  },
+  "rejectExamples" : { },
+  "global" : {
+    "uri" : "global_AllConcepts.csv",
+    "versionId" : "",
+    "md5" : "ae83bfbd81d42daa9d2a563714fd64bd",
+    "rowsRead" : 23,
+    "written" : 9,
+    "copies" : 0,
+    "rejected" : 0,
+    "dropped" : {
+      "headers" : 0,
+      "blankLines" : 0,
+      "mergedIdRows" : 2,
+      "duplicateIdRows" : 0,
+      "globalNoConsent" : 0,
+      "excludedStudy" : 12,
+      "studyNotHeld" : 0,
+      "foreignStudy" : 0,
+      "consentNotInManifest" : 0
+    },
+    "consentsNotInManifest" : { },
+    "balanced" : true
+  },
+  "partitions" : [ {
+    "name" : "phs999999.c1",
+    "kind" : "study",
+    "study" : "phs999999",
+    "consentCode" : "1",
+    "file" : "phs999999.c1-allConcepts.csv",
+    "source" : {
+      "md5" : "ce7e35547d100960e5acaed8d2685feb",
+      "versionId" : "",
+      "uri" : "phs999999_c1_allConcepts_MERGED.csv"
+    },
+    "rows" : 12,
+    "patients" : 2,
+    "rowsRead" : 3,
+    "rowsWrittenFromPartition" : 3,
+    "rowsWrittenFromGlobal" : 9,
+    "rejected" : 0,
+    "rejectedByCode" : { },
+    "dropped" : {
+      "headers" : 0,
+      "blankLines" : 0,
+      "mergedIdRows" : 0,
+      "duplicateIdRows" : 0,
+      "globalNoConsent" : 0,
+      "excludedStudy" : 0,
+      "studyNotHeld" : 0,
+      "foreignStudy" : 0,
+      "consentNotInManifest" : 0
+    },
+    "foreignStudyNodes" : { },
+    "balanced" : true
+  } ]
+}

@@ -3,7 +3,8 @@
 # Contract tests of the adapt-allconcepts-csvloader runner. Needs bash, jq, java (the JDK, for javac) and a
 # built JAR; no AWS and no network (aws is a stub on PATH that serves local files).
 #
-#   job_*        runs the JAR on the committed v1 vector (local paths) and compares the output with the
+#   job_*        runs the JAR on the committed v1 vector (local paths, --global-mode=split: the layout the runner
+#                stages; the partition global is checked on its own) and compares the output with the
 #                vector's expected-partitions.csv and expected-report.json
 #   runner_*     puts that output through the runner's OWN gates, vendored unmodified in runner-contract/:
 #                  stage-inputs.sh   (the runner host's staging and manifest checks),
@@ -57,7 +58,7 @@ OUT="$WORK/adapted"
 JOB_LOG="$WORK/job.log"
 JOB_RC=0
 ETL_REPORTS_DIR="$WORK/reports" java -jar "$JAR" --job=adapt-allconcepts-csvloader --run-id=contract \
-    --manifest="$VECTOR/inputs/allConcepts_manifest.csv" --output="$OUT" >"$JOB_LOG" 2>&1 || JOB_RC=$?
+    --manifest="$VECTOR/inputs/allConcepts_manifest.csv" --output="$OUT" --global-mode=split >"$JOB_LOG" 2>&1 || JOB_RC=$?
 
 mkdir -p "$WORK/classes"
 javac -nowarn -cp "$CLASSPATH_CSV" -d "$WORK/classes" "$CONTRACT/decrypt-check/InputCheck.java" 2>"$WORK/javac.log" \
@@ -124,6 +125,28 @@ test_job_output_rows_equal_the_vectors_expected_partitions() {
     LC_ALL=C sort "$T/actual" >"$T/actual.sorted"
     LC_ALL=C sort "$VECTOR/expected-partitions.csv" >"$T/expected.sorted"
     diff "$T/expected.sorted" "$T/actual.sorted" || fail "output differs from expected-partitions.csv"
+}
+
+test_job_split_mode_writes_no_global_partition_and_both_and_global_write_one() {
+    jq -e '.globals == "split" and ([.partitions[].kind] | unique == ["study"])' "$OUT/split_manifest.json" >/dev/null || fail "split: kinds"
+    [[ ! -e "$OUT/global-allConcepts.csv" ]] || fail "split wrote global-allConcepts.csv"
+    local mode rc
+    for mode in both global; do
+        rc=0
+        ETL_REPORTS_DIR="$T/r-$mode" java -jar "$JAR" --job=adapt-allconcepts-csvloader --run-id="m-$mode" --global-mode="$mode" \
+            --manifest="$VECTOR/inputs/allConcepts_manifest.csv" --output="$T/o-$mode" >"$T/job-$mode.log" 2>&1 || rc=$?
+        expect_eq "$rc" 0 || { cat "$T/job-$mode.log"; return 1; }
+        jq -e --arg m "$mode" '.globals == $m and (.partitions | map(select(.kind == "global")) | length == 1)
+            and (.partitions[-1] | .name == "global" and .file == "global-allConcepts.csv" and .rows > 0)' "$T/o-$mode/split_manifest.json" >/dev/null \
+            || fail "$mode: the partition global is not in split_manifest.json"
+        expect_eq "$(grep -c . "$T/o-$mode/global-allConcepts.csv")" "$(jq -r '.partitions[-1].rows' "$T/o-$mode/split_manifest.json")"
+    done
+    # the default is both
+    rc=0
+    ETL_REPORTS_DIR="$T/r-default" java -jar "$JAR" --job=adapt-allconcepts-csvloader --run-id=m-default \
+        --manifest="$VECTOR/inputs/allConcepts_manifest.csv" --output="$T/o-default" >"$T/job-default.log" 2>&1 || rc=$?
+    expect_eq "$rc" 0
+    expect_eq "$(jq -r '.globals' "$T/o-default/split_manifest.json")" both
 }
 
 test_job_split_manifest_and_report_match_the_expected_report() {
@@ -250,7 +273,7 @@ test_runner_input_check_is_live_it_rejects_a_header_a_text_number_and_a_bad_time
 
 preflight() { # MANIFEST OUTPUT : RC and OUT_TEXT
     RC=0
-    OUT_TEXT=$(cd "$RUNNER" && TF_VAR_manifest_uri="$1" TF_VAR_output_uri="$2" ./preflight.sh 2>&1) || RC=$?
+    OUT_TEXT=$(cd "$RUNNER" && TF_VAR_identity_studies="${TF_VAR_identity_studies-none}" TF_VAR_manifest_uri="$1" TF_VAR_output_uri="$2" ./preflight.sh 2>&1) || RC=$?
 }
 
 given_manifest() { # puts a manifest object into the stub bucket
@@ -284,7 +307,7 @@ MANIFEST
 test_preflight_passes_when_the_root_volume_holds_twice_the_input_plus_10_gib() {
     given_sized_manifest
     # 3 objects of 2 GiB = 6 GiB; 2 x 6 + 10 = 22 GiB
-    STUB_HEAD_SIZE=2147483648 TF_VAR_root_volume_size=22 preflight s3://bkt/data/allConcepts_manifest.csv s3://bkt/data/out/
+    STUB_HEAD_SIZE=2147483648 TF_VAR_global_mode=split TF_VAR_root_volume_size=22 preflight s3://bkt/data/allConcepts_manifest.csv s3://bkt/data/out/
     expect_rc 0
     expect_out "in-scope objects: 3, 6.00 GiB; need 2 x that + 10 GiB = 22.00 GiB; root volume: 22 GiB"
     grep -q 'head-object .*--version-id v2' "$STUB_LOG" || fail "the size was not read for the pinned version"
@@ -292,16 +315,71 @@ test_preflight_passes_when_the_root_volume_holds_twice_the_input_plus_10_gib() {
 
 test_preflight_refuses_a_root_volume_that_is_too_small_and_counts_only_the_selected_studies() {
     given_sized_manifest
-    STUB_HEAD_SIZE=2147483648 TF_VAR_root_volume_size=21 preflight s3://bkt/data/allConcepts_manifest.csv s3://bkt/data/out/
+    STUB_HEAD_SIZE=2147483648 TF_VAR_global_mode=split TF_VAR_root_volume_size=21 preflight s3://bkt/data/allConcepts_manifest.csv s3://bkt/data/out/
     expect_rc 1
     expect_out "[FAIL] root volume (21 GiB) holds 2 x the input"
     expect_out "root volume: 21 GiB"
     # with one study selected only global + that study count: 2 x 4 + 10 = 18 GiB, which fits 21
-    STUB_HEAD_SIZE=2147483648 TF_VAR_root_volume_size=21 TF_VAR_studies=phs000000 preflight s3://bkt/data/allConcepts_manifest.csv s3://bkt/data/out/
+    STUB_HEAD_SIZE=2147483648 TF_VAR_global_mode=split TF_VAR_root_volume_size=21 TF_VAR_studies=phs000000 preflight s3://bkt/data/allConcepts_manifest.csv s3://bkt/data/out/
     expect_rc 0
     expect_out "in-scope objects: 2, 4.00 GiB"
     TF_VAR_root_volume_size=big preflight s3://bkt/data/allConcepts_manifest.csv s3://bkt/data/out/
     expect_rc 1
+}
+
+test_preflight_checks_the_identity_report_when_one_is_given() {
+    given_manifest
+    echo "concept,hpds_id,value,study_count,study_ids" >"$STUB_S3/bkt/data/identity.csv"
+    RC=0
+    OUT_TEXT=$(cd "$RUNNER" && TF_VAR_manifest_uri=s3://bkt/data/allConcepts_manifest.csv TF_VAR_output_uri=s3://bkt/data/out/ \
+        TF_VAR_identity_studies=s3://bkt/data/identity.csv ./preflight.sh 2>&1) || RC=$?
+    expect_rc 0
+    expect_out "identity report exists: s3://bkt/data/identity.csv"
+    RC=0
+    OUT_TEXT=$(cd "$RUNNER" && TF_VAR_manifest_uri=s3://bkt/data/allConcepts_manifest.csv TF_VAR_output_uri=s3://bkt/data/out/ \
+        TF_VAR_identity_studies=s3://bkt/data/absent.csv ./preflight.sh 2>&1) || RC=$?
+    expect_rc 1
+    expect_out "[FAIL] identity report exists"
+    RC=0
+    OUT_TEXT=$(cd "$RUNNER" && TF_VAR_manifest_uri=s3://bkt/data/allConcepts_manifest.csv TF_VAR_output_uri=s3://bkt/data/out/ \
+        TF_VAR_identity_studies=/tmp/identity.csv ./preflight.sh 2>&1) || RC=$?
+    expect_rc 1
+    expect_out "IDENTITY_STUDIES must be an s3:// URI"
+}
+
+test_preflight_refuses_an_empty_identity_studies_and_accepts_the_explicit_none() {
+    given_manifest
+    TF_VAR_identity_studies="" preflight s3://bkt/data/allConcepts_manifest.csv s3://bkt/data/out/
+    expect_rc 1
+    expect_out "[FAIL] IDENTITY_STUDIES is required"
+    expect_out "or the word none"
+    TF_VAR_identity_studies="   " preflight s3://bkt/data/allConcepts_manifest.csv s3://bkt/data/out/
+    expect_rc 1
+    expect_out "[FAIL] IDENTITY_STUDIES is required"
+    TF_VAR_identity_studies=none preflight s3://bkt/data/allConcepts_manifest.csv s3://bkt/data/out/
+    expect_rc 0
+    expect_out "IDENTITY_STUDIES=none: no identity report is used"
+    TF_VAR_identity_studies=None preflight s3://bkt/data/allConcepts_manifest.csv s3://bkt/data/out/
+    expect_rc 1
+    expect_out "IDENTITY_STUDIES must be an s3:// URI"
+}
+
+test_preflight_adds_one_copy_of_the_global_file_in_global_and_both_mode() {
+    given_sized_manifest
+    # 3 objects of 2 GiB = 6 GiB; split: 2 x 6 + 10 = 22; both and global (and the default): + the 2 GiB global file = 24
+    local mode
+    for mode in both global ""; do
+        STUB_HEAD_SIZE=2147483648 TF_VAR_global_mode=$mode TF_VAR_root_volume_size=23 preflight s3://bkt/data/allConcepts_manifest.csv s3://bkt/data/out/
+        expect_rc 1
+        expect_out "need 2 x that + 1 copy of the global file (2.00 GiB, global mode ${mode:-both}) + 10 GiB = 24.00 GiB; root volume: 23 GiB"
+        STUB_HEAD_SIZE=2147483648 TF_VAR_global_mode=$mode TF_VAR_root_volume_size=24 preflight s3://bkt/data/allConcepts_manifest.csv s3://bkt/data/out/
+        expect_rc 0
+    done
+    STUB_HEAD_SIZE=2147483648 TF_VAR_global_mode=split TF_VAR_root_volume_size=22 preflight s3://bkt/data/allConcepts_manifest.csv s3://bkt/data/out/
+    expect_rc 0
+    STUB_HEAD_SIZE=2147483648 TF_VAR_global_mode=all TF_VAR_root_volume_size=500 preflight s3://bkt/data/allConcepts_manifest.csv s3://bkt/data/out/
+    expect_rc 1
+    expect_out "GLOBAL_MODE must be split, global or both"
 }
 
 test_preflight_refuses_an_output_under_the_legacy_bucket_prefix() {
@@ -411,7 +489,7 @@ test_validate_fails_when_no_report_was_written() {
 
 test_tfvars_pin_nothing_that_jenkins_sets_as_a_tf_var() {
     local v
-    for v in instance_type root_volume_size manifest_uri output_uri studies max_reject_fraction allow_consent_codes multi_study_ids foreign_study_rows unmatched_consent_rows \
+    for v in instance_type root_volume_size manifest_uri output_uri studies max_reject_fraction allow_consent_codes identity_studies global_mode multi_study_ids foreign_study_rows unmatched_consent_rows \
         run_id name_suffix image_tar; do
         if grep -hE "^[[:space:]]*${v}[[:space:]]*=" "$RUNNER"/terraform/*.tfvars; then
             fail "$v is set in a .tfvars; a -var-file value would outrank the TF_VAR_$v Jenkins sets"
@@ -429,6 +507,41 @@ test_the_two_stopgap_choices_reach_the_job_through_jenkins_and_terraform() {
         grep -q "variable \"$2\"" "$RUNNER/terraform/variables.tf" || fail "variables.tf lacks $2"
         grep -qE "^[[:space:]]*$2 +=.*var\.$2" "$RUNNER/terraform/main.tf" || fail "main.tf passes no job param $2"
     done
+}
+
+test_the_global_mode_reaches_the_job_through_jenkins_and_terraform() {
+    grep -qE "choice\(name: 'GLOBAL_MODE', choices: \['both', 'split', 'global'\]" "$RUNNER/Jenkinsfile" || fail "Jenkinsfile lacks the GLOBAL_MODE choice (both first)"
+    grep -qE "TF_VAR_global_mode +=.*params\.GLOBAL_MODE" "$RUNNER/Jenkinsfile" || fail "Jenkinsfile does not set TF_VAR_global_mode"
+    grep -q 'variable "global_mode"' "$RUNNER/terraform/variables.tf" || fail "variables.tf lacks global_mode"
+    grep -qE "^[[:space:]]*global_mode +=.*var\.global_mode" "$RUNNER/terraform/main.tf" || fail "main.tf passes no job param global_mode"
+}
+
+test_the_job_refuses_a_bad_global_mode_with_exit_2() {
+    RC=0
+    OUT_TEXT=$(ETL_REPORTS_DIR="$T/r" java -jar "$JAR" --job=adapt-allconcepts-csvloader --run-id=badmode --global-mode=all \
+        --manifest="$VECTOR/inputs/allConcepts_manifest.csv" --output="$T/o" 2>&1) || RC=$?
+    expect_rc 2
+    expect_eq "$(jq -r '[.inputValidation.issues[].code] | join(",")' "$T/r/adapt-allconcepts-csvloader-badmode.json")" BAD_GLOBAL_MODE
+}
+
+test_the_identity_report_reaches_the_job_through_jenkins_and_terraform() {
+    grep -qE "string\(name: 'IDENTITY_STUDIES'" "$RUNNER/Jenkinsfile" || fail "Jenkinsfile lacks the IDENTITY_STUDIES parameter"
+    grep -qE "TF_VAR_identity_studies +=.*params\.IDENTITY_STUDIES" "$RUNNER/Jenkinsfile" || fail "Jenkinsfile does not set TF_VAR_identity_studies"
+    grep -q 'variable "identity_studies"' "$RUNNER/terraform/variables.tf" || fail "variables.tf lacks identity_studies"
+    grep -qE "identity_studies *= *var\.identity_studies" "$RUNNER/terraform/main.tf" || fail "main.tf passes no job param identity_studies"
+}
+
+test_identity_studies_is_required_none_passes_no_flag_and_a_uri_passes_it() {
+    # Jenkins refuses an empty value before anything runs (preflight refuses it too, see above)
+    grep -qE "if \(!params\.IDENTITY_STUDIES\?\.trim\(\)\)" "$RUNNER/Jenkinsfile" || fail "Jenkinsfile does not refuse an empty IDENTITY_STUDIES"
+    grep -qE "description: 'REQUIRED\. --identity-studies:" "$RUNNER/Jenkinsfile" || fail "the IDENTITY_STUDIES description does not say it is required"
+    # the job parameter is added for a URI and left out for none, so the runner passes --identity-studies only for a URI
+    grep -qE 'var\.identity_studies != "none" \? \{ identity_studies = var\.identity_studies \} : \{\}' "$RUNNER/terraform/main.tf" \
+        || fail "main.tf must add the identity_studies job param unless the value is none"
+    # no default: the value is always supplied, and only none or an s3:// URI is accepted
+    awk '/^variable "identity_studies"/,/^}/' "$RUNNER/terraform/variables.tf" >"$T/var.tf"
+    ! grep -q "default" "$T/var.tf" || fail "identity_studies must have no default"
+    grep -qE 'var\.identity_studies == "none" \|\| can\(regex\("\^s3://' "$T/var.tf" || fail "identity_studies is not validated as none or an s3:// URI"
 }
 
 test_the_job_refuses_a_bad_stopgap_value_with_exit_2() {

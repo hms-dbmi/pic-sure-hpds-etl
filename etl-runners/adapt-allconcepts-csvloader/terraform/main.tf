@@ -38,13 +38,15 @@ module "etl_runner" {
       manifest               = var.manifest_uri
       output                 = var.output_uri
       max_reject_fraction    = var.max_reject_fraction
+      global_mode            = var.global_mode
       multi_study_ids        = var.multi_study_ids
       foreign_study_rows     = var.foreign_study_rows
       unmatched_consent_rows = var.unmatched_consent_rows
       zero_timestamps        = "blank"
     },
     var.studies != "" ? { studies = var.studies } : {},
-    var.allow_consent_codes != "" ? { allow_consent_codes = var.allow_consent_codes } : {}
+    var.allow_consent_codes != "" ? { allow_consent_codes = var.allow_consent_codes } : {},
+    var.identity_studies != "none" ? { identity_studies = var.identity_studies } : {}
   )
 
   tags = merge({
