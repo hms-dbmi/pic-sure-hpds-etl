@@ -294,7 +294,7 @@ class AdapterGlobalLayoutTest {
         Path out = tmp.resolve("o");
         Outcome o = run(inputs, out, Map.of());
         assertThat(o.exit()).as(o.message()).isZero();
-        // patient 3's SUBJ-3 and SAMP-3 occur twice in the global file (once per study) and are written once to global, twice to the studies
+        // patient 3's SUBJ-3 and SAMP-3 occur twice in the global file (once per study) and are written once to the global partition
         assertThat(Files.readAllLines(out.resolve("global-allConcepts.csv"))).filteredOn(l -> l.contains("SUBJ-3") || l.contains("SAMP-3")).hasSize(2);
         JsonNode r = AdapterTestSupport.json(out.resolve("report.json"));
         assertThat(r.at("/rows/balanced").asBoolean()).isTrue();

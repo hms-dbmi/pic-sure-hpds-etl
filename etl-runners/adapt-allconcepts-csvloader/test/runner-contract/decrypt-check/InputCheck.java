@@ -27,11 +27,41 @@ import org.apache.commons.csv.CSVRecord;
  * <p>
  * Warnings (CSVLoader accepts the record; counted so the report shows them): fewer than 4 fields (CSVLoader skips the record and logs
  * it), more than 5 fields (the extras are ignored), a record containing U+FFFD (a malformed byte; CSVLoader strips it from paths and text
- * values), an empty concept path. Timestamps of 0 and below 1e11 are counted separately.
+ * values), an empty concept path, a record whose text value equals the last segment of its concept path
+ * ({@code recordsWithValueAsLastSegment}: with the roll-up on, the loader drops that segment and the row lands on the parent concept). Timestamps of 0 and
+ * below 1e11 are counted separately.
+ *
+ * <p>
+ * Concept counts. {@code distinctConcepts} is the number of distinct RAW field-2 strings (for the report only). It is NOT a bound on what
+ * the loaders store: both loaders normalise the path, and with the roll-up on they then drop the last segment when the text value
+ * equals it, so one raw path can become two stored concepts (raw {@code \A\B\} with text {@code B} stores {@code \A\}, with text
+ * {@code C} stores {@code \A\B\}). CSVLoader's roll-up is off by default ({@code -Dhpds.csvloader.rollUpVarNames=true} turns it on) and
+ * then stores the normalised path as it is ({@code \A\B\} for both records). {@code distinctEffectiveConcepts} is the number of
+ * distinct paths over the same records (non-error, at least 4 fields), taking the UNION of the as-is path and both loaders' rolled-up
+ * paths: the most concepts a partition can hold under either loader with the roll-up on or off, and the bound the flows' verification
+ * uses. The rolled-up rule
+ * ({@code CSVLoader.processRecord} with {@code CSVParserUtil.parseConceptPath(record, false, null)}, and PICSURELoader's
+ * {@code CsvObservationProducer.normalizeConceptPath} / {@code cleanText}): µ becomes a backslash, segments are trimmed,
+ * {@code split("\\\\")} drops trailing empty segments, a backslash is appended, U+FFFD is removed, all of it twice; the text value is
+ * trimmed and loses U+FFFD; the last segment goes when the path ends with {@code \<text>\}. The two loaders differ in two places, so
+ * every record contributes the as-is path and both loaders' rolled-up paths, all added to one set (one or two distinct paths: the
+ * as-is path and, when the last segment equals the text, the parent path; the as-is path already covers the two places below):
+ * <ul>
+ * <li>An empty text value: CSVLoader tests {@code endsWith("\\" + "" + "\\")} without a guard, PICSURELoader has {@code !text.isEmpty()}. A
+ * normalised path can still end in two backslashes, when the last raw segment is made of white space and U+FFFD only
+ * ({@code \A\<FFFD> <FFFD>}: removing U+FFFD leaves {@code \A\ \}, the second pass trims the last segment to nothing, but U+FFFD is
+ * removed only after the join, hence {@code \A\\}); CSVLoader then drops the last (empty) segment and stores {@code \A\},
+ * PICSURELoader keeps {@code \A\\}.</li>
+ * <li>A blank raw path ({@code String.isBlank}: empty, or only white space such as U+2003 that {@code trim()} keeps): PICSURELoader rejects the
+ * record, CSVLoader stores it (under the root {@code \}, or under a path made of the white space). Only CSVLoader's paths (as-is and rolled up) are
+ * added; PICSURELoader's is skipped.</li>
+ * </ul>
+ * CSVLoader's optional {@code dataset_name_as_root_node} prefix is not modelled: it comes from {@code ConfigLoader}, which reads
+ * {@code /opt/local/hpds_input}, and the image never mounts that directory (see the Dockerfile), so the config is null.
  *
  * <p>
  * Usage: InputCheck {@code <file>}. stdout: one JSON object. exit 0 = no errors, 2 = errors (details in the JSON), 1 = could not read.
- * The JSON never contains concept paths or values beyond 40 characters of the offending field 1 / 3 / 5.
+ * The JSON never contains concept paths (only counts) or values beyond 40 characters of the offending field 1 / 3 / 5.
  */
 public class InputCheck {
 
@@ -43,8 +73,9 @@ public class InputCheck {
             System.exit(1);
         }
         long rows = 0, zero = 0, likelySeconds = 0, errors = 0;
-        long shortRecords = 0, extraFields = 0, replacementChars = 0, emptyPaths = 0;
+        long shortRecords = 0, extraFields = 0, replacementChars = 0, emptyPaths = 0, valueAsLastSegment = 0;
         Set<String> concepts = new HashSet<>();
+        Set<String> effectiveConcepts = new HashSet<>();
         Map<String, Long> byKind = new LinkedHashMap<>();
         List<String> examples = new ArrayList<>();
         // InputStreamReader replaces malformed input, like the FileReader CSVLoader uses; Files.newBufferedReader would throw
@@ -101,6 +132,12 @@ public class InputCheck {
                         emptyPaths++;
                     }
                     concepts.add(record.get(1));
+                    String text = cleanText(record.get(3));
+                    String normalized = normalizePath(record.get(1));
+                    if (!text.isEmpty() && endsWithSegment(normalized, text)) {
+                        valueAsLastSegment++;
+                    }
+                    effectiveConcepts.addAll(possiblePaths(record.get(1), record.get(3)));
                 }
             }
         } catch (Exception e) {
@@ -118,12 +155,66 @@ public class InputCheck {
         }
         System.out.println(
             "{\"file\":" + q(Path.of(args[0]).getFileName().toString()) + ",\"rows\":" + rows + ",\"distinctConcepts\":" + concepts.size()
+                + ",\"distinctEffectiveConcepts\":" + effectiveConcepts.size()
                 + ",\"zeroTimestamps\":" + zero + ",\"likelySecondsTimestamps\":" + likelySeconds + ",\"warnings\":{\"shortRecordsSkipped\":"
                 + shortRecords + ",\"recordsWithExtraFields\":" + extraFields
-                + ",\"recordsWithReplacementChars\":" + replacementChars + ",\"emptyConceptPaths\":" + emptyPaths + "},\"errorCount\":"
+                + ",\"recordsWithReplacementChars\":" + replacementChars + ",\"emptyConceptPaths\":" + emptyPaths
+                + ",\"recordsWithValueAsLastSegment\":" + valueAsLastSegment + "},\"errorCount\":"
                 + errors + ",\"errorsByKind\":{" + kinds + "},\"firstErrors\":[" + String.join(",", examples) + "]}"
         );
         System.exit(errors == 0 ? 0 : 2);
+    }
+
+    /** CSVParserUtil.parseConceptPath(record, false, null) followed by CSVLoader's own second pass; see the class comment. */
+    static String normalizePath(String raw) {
+        String path = joinTrimmed(raw.replace("\u00b5", "\\")).replace("\uFFFD", "");
+        return joinTrimmed(path).replace("\uFFFD", "");
+    }
+
+    /** {@code String.join("\\", trimmed segments of split("\\\\")) + "\\"}: split drops trailing empty segments. */
+    private static String joinTrimmed(String path) {
+        String[] segments = path.split("\\\\");
+        StringBuilder out = new StringBuilder(path.length() + 1);
+        for (int i = 0; i < segments.length; i++) {
+            if (i > 0) {
+                out.append('\\');
+            }
+            out.append(segments[i].trim());
+        }
+        return out.append('\\').toString();
+    }
+
+    /** The cell text as both loaders use it: trimmed, U+FFFD removed. */
+    private static String cleanText(String raw) {
+        return raw == null ? "" : raw.trim().replace("\uFFFD", "");
+    }
+
+    private static boolean endsWithSegment(String path, String text) {
+        return path.endsWith("\\" + text + "\\");
+    }
+
+    private static String dropLastSegment(String path) {
+        return path.replaceAll("\\\\[^\\\\]*\\\\$", "\\\\");
+    }
+
+    /**
+     * The paths a record can be stored under: the normalised path as it is (CSVLoader with the roll-up off, its default), CSVLoader's
+     * rolled-up path (roll-up on, always) and PICSURELoader's rolled-up path (unless the raw path is blank), see the class comment.
+     * Often the same path, so the set can have one element.
+     */
+    static Set<String> possiblePaths(String rawPath, String rawText) {
+        String path = normalizePath(rawPath);
+        String text = cleanText(rawText);
+        Set<String> paths = new HashSet<>();
+        // Stored as-is: CSVLoader with roll-up off (its default)
+        paths.add(path);
+        // CSVLoader with -Dhpds.csvloader.rollUpVarNames=true: no guard on an empty text
+        paths.add(endsWithSegment(path, text) ? dropLastSegment(path) : path);
+        // PICSURELoader: rejects a blank raw path, drops the segment only for a non-empty text
+        if (!rawPath.isBlank()) {
+            paths.add(!text.isEmpty() && endsWithSegment(path, text) ? dropLastSegment(path) : path);
+        }
+        return paths;
     }
 
     private static boolean isInt(String s) {

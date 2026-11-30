@@ -712,7 +712,7 @@ class AdaptAllConceptsForCsvLoaderJobTest {
                 && w.contains("no --identity-studies report was given"));
         JsonNode id = AdapterTestSupport.json(out.resolve("report.json")).get("identityStudies");
         assertThat(id.get("given").asBoolean()).isFalse();
-        assertThat(id.get("idRowRouting").asText()).isEqualTo("copy-to-every-partition");
+        assertThat(id.get("idRowRouting").asText()).isEqualTo("global-partition");
         assertThat(id.get("idRowsCopiedWithoutReport").asInt()).isEqualTo(1);
         assertThat(id.get("idRowsWrittenWithoutReport").asInt()).isEqualTo(1);
         assertThat(id.get("warning").asText()).contains("no --identity-studies report was given");

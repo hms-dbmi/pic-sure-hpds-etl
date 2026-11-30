@@ -28,28 +28,27 @@ import java.util.TreeMap;
  * The adapter's three streaming passes over a manifest's files, writing to local scratch files:
  * <ol>
  *   <li>the global file, to learn which partitions each patient holds ({@link PatientConsentIndex});</li>
- *   <li>the global file again, routing each row (see below) into the partitions' files;</li>
+ *   <li>the global file again, deciding for each row (see below) whether it is kept, and writing it to the global partition;</li>
  *   <li>each partition file, whose rows are checked against the index and appended.</li>
  * </ol>
  * Every file is read by its manifest version id and its MD5 is computed while streaming; a mismatch is a
  * {@link DataException} naming the partition. Nothing is held per row except what the routing needs: the
  * patient index, the id rows of patients in several studies, and counters (a patient count per partition lives in the index).
  *
- * <p><b>Global routing</b> (D1: study-scoped, D2: copy):
+ * <p><b>Global rows</b> (D1: study-scoped; a kept row is written once, to the global partition):
  * <ul>
- *   <li>{@code _consents} with text {@code S.cN} and no number: that partition only;</li>
- *   <li>{@code _studies_consents\S\...}: every partition of study S that the patient holds;</li>
+ *   <li>{@code _consents} with text {@code S.cN} and no number: kept when {@code S.cN} is an in-scope partition of the manifest;</li>
+ *   <li>{@code _studies_consents\S\...}: kept when the patient holds a partition of study S;</li>
  *   <li>{@code _source_subject_id}, {@code _source_sample_id}: with the generator's identity report
  *       ({@code --identity-studies}) the report is authoritative for every id row, of a patient in one study as of one in
- *       several: the row goes to the held partitions of the studies the report lists for it, and only those. A listed row
+ *       several: the row is kept when the patient holds a partition of one of the studies the report lists for it. A listed row
  *       whose studies are none the patient holds a partition of is dropped (counted: study not held, or left out by
  *       {@code --studies}); a row the report does not list is rejected ({@code ID_ROW_NOT_IN_IDENTITY_STUDIES}). The index
  *       holds only the consents that are partitions of the manifest, so it cannot say which study an id row belongs to even
  *       for a patient it sees in one study. The generator lists every id row it writes (those of one study too), and writes
  *       each once; a repeat for a patient in several studies is a duplicate, merged. Without the report an id row of a
- *       patient in one study goes to every partition the patient holds, as read (not de-duplicated, which keeps memory
- *       flat), and for a patient in several studies {@code --multi-study-ids=copy} copies the row to every partition the
- *       patient holds. That is right only when the ids are patient-level: the older generator wrote a participant's ids once
+ *       patient in one study is kept as read (not de-duplicated, which keeps memory flat), and for a patient in several
+ *       studies {@code --multi-study-ids=copy} keeps each distinct row once. That is right only when the ids are patient-level: the older generator wrote a participant's ids once
  *       per study, so each distinct id row must occur exactly k times for a patient in k studies. Fewer means the ids are
  *       study-specific and the run stops ({@code ID_ROWS_NOT_PATIENT_LEVEL}); more are duplicates, merged.</li>
  *   <li>any other path: rejected {@code UNKNOWN_GLOBAL_PATH}; a patient with no consent in scope: dropped, counted.</li>
@@ -120,11 +119,11 @@ final class AdaptationEngine {
     String identityStudiesMd5;
     long identityRowsRead;
     long identityRowsKept;
-    /** Id rows of multi-study patients that were copied to every partition because there is no identity report. */
+    /** Distinct id rows of multi-study patients that were kept, once, in the global partition because there is no identity report. */
     long idRowsCopiedWithoutReport;
-    /** Every id row written to a partition without an identity report, those of single-study patients included. */
+    /** Every id row written to the global partition without an identity report, those of single-study patients included. */
     long idRowsWrittenWithoutReport;
-    /** Rows written to the partition {@code global}. */
+    /** Rows written to the global partition (named {@link #globalName()}). */
     long globalPartitionRows;
 
     private final AdapterRowCheck check = new AdapterRowCheck();
@@ -414,9 +413,9 @@ final class AdaptationEngine {
     }
 
     /**
-     * After the whole global file: each multi-study patient's distinct id rows are written once to the partitions they
-     * apply to. With the identity report those are the partitions of the studies it lists for the row; without it every
-     * partition the patient holds, which is only right when the row occurred once per study (else the run stops).
+     * After the whole global file: each multi-study patient's distinct id rows are written once to the global partition. With
+     * the identity report a row is kept only when the patient holds a partition of one of the studies it lists for the row;
+     * without it every row is kept, which is only right when the row occurred once per study (else the run stops).
      */
     private void flushMultiStudyIds() throws IOException {
         boolean byStudy = identityStudiesGiven();
@@ -467,9 +466,9 @@ final class AdaptationEngine {
         }
         if (violations > 0) {
             throw new DataException(ID_ROWS_NOT_PATIENT_LEVEL + ": " + violations + " source-id row(s) of patients in several studies "
-                    + "do not occur once per study, so the ids are study-specific and copying them to every partition would "
-                    + "attribute them to the wrong study. Give --identity-studies (the generator's "
-                    + "global_allconcepts_identity_studies.csv) to route each row to its own studies. First: " + examples);
+                    + "do not occur once per study, so the ids are study-specific and keeping them whichever study they belong to "
+                    + "would attribute them to the wrong study. Give --identity-studies (the generator's "
+                    + "global_allconcepts_identity_studies.csv) to decide each row by its own studies. First: " + examples);
         }
     }
 
@@ -778,16 +777,16 @@ final class AdaptationEngine {
     }
 
     /**
-     * Set when id rows were written to partitions without an identity report (null otherwise): each is in the partitions of
-     * every study its patient holds a partition of, which is only right when the ids are patient-level.
+     * Set when id rows were written to the global partition without an identity report (null otherwise): each is kept whichever
+     * study it belongs to, which is only right when the ids are patient-level.
      */
     String identityNote() {
         if (identityStudiesGiven() || idRowsWrittenWithoutReport == 0) {
             return null;
         }
         return idRowsWrittenWithoutReport + " source-id row(s) were written without an identity report (" + idRowsCopiedWithoutReport
-                + " of them of patients in several studies, copied to every partition the patient holds); no --identity-studies report "
-                + "was given, so an id row can be in a study it does not belong to unless the ids are patient-level (the study decides only which rows the global partition holds)";
+                + " of them of patients in several studies, kept once in the global partition); no --identity-studies report "
+                + "was given, so an id row is kept whichever study it belongs to, which is right only when the ids are patient-level";
     }
 
     long totalCopies() {

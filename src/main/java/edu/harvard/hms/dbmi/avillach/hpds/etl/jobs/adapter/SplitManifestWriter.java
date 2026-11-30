@@ -92,7 +92,7 @@ final class SplitManifestWriter {
             identity.put("rowsRead", e.identityRowsRead);
             identity.put("rowsKept", e.identityRowsKept);
         }
-        identity.put("idRowRouting", e.identityStudiesGiven() ? "by-study-ids" : "copy-to-every-partition");
+        identity.put("idRowRouting", e.identityStudiesGiven() ? "by-study-ids" : "global-partition");
         if (!e.identityStudiesGiven()) {
             identity.put("idRowsWrittenWithoutReport", e.idRowsWrittenWithoutReport);
             identity.put("idRowsCopiedWithoutReport", e.idRowsCopiedWithoutReport);

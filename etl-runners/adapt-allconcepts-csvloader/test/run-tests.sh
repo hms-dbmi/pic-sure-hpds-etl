@@ -127,18 +127,24 @@ test_job_output_rows_equal_the_vectors_expected_partitions() {
     diff "$T/expected.sorted" "$T/actual.sorted" || fail "output differs from expected-partitions.csv"
 }
 
+# the v1 vector with its global row named _global, adapted into $T/o-underscore (RC of the job in JOB_UNDERSCORE_RC)
+adapt_with_underscore_global() {
+    local inputs="$T/inputs-underscore"
+    cp -R "$VECTOR/inputs" "$inputs"
+    sed 's/^global,/_global,/' "$VECTOR/inputs/allConcepts_manifest.csv" >"$inputs/allConcepts_manifest.csv"
+    JOB_UNDERSCORE_RC=0
+    ETL_REPORTS_DIR="$T/r-underscore" java -jar "$JAR" --job=adapt-allconcepts-csvloader --run-id=underscore \
+        --manifest="$inputs/allConcepts_manifest.csv" --output="$T/o-underscore" >"$T/job-underscore.log" 2>&1 || JOB_UNDERSCORE_RC=$?
+}
+
 test_job_writes_one_global_partition_last_and_names_it_as_the_manifest_does() {
     jq -e '.globals == "global" and ([.partitions[].kind] == ["study", "study", "study", "global"])
         and (.partitions[-1] | .name == "global" and .file == "global-allConcepts.csv" and .rows > 0)' "$OUT/split_manifest.json" >/dev/null \
         || fail "the partition global is not the last partition of split_manifest.json"
     expect_eq "$(grep -c . "$OUT/global-allConcepts.csv")" "$(jq -r '.partitions[-1].rows' "$OUT/split_manifest.json")"
     # a manifest whose global row is named _global gives a partition of that name
-    local rc=0 inputs="$T/inputs-underscore"
-    cp -R "$VECTOR/inputs" "$inputs"
-    sed 's/^global,/_global,/' "$VECTOR/inputs/allConcepts_manifest.csv" >"$inputs/allConcepts_manifest.csv"
-    ETL_REPORTS_DIR="$T/r-underscore" java -jar "$JAR" --job=adapt-allconcepts-csvloader --run-id=underscore \
-        --manifest="$inputs/allConcepts_manifest.csv" --output="$T/o-underscore" >"$T/job-underscore.log" 2>&1 || rc=$?
-    expect_eq "$rc" 0 || { cat "$T/job-underscore.log"; return 1; }
+    adapt_with_underscore_global
+    expect_eq "$JOB_UNDERSCORE_RC" 0 || { cat "$T/job-underscore.log"; return 1; }
     jq -e '.partitions[-1] | .name == "_global" and .kind == "global" and .file == "_global-allConcepts.csv" and .rows > 0' \
         "$T/o-underscore/split_manifest.json" >/dev/null || fail "the partition _global is not in split_manifest.json"
     [[ -s "$T/o-underscore/_global-allConcepts.csv" && ! -e "$T/o-underscore/global-allConcepts.csv" ]] || fail "the global file is not _global-allConcepts.csv"
@@ -178,18 +184,18 @@ test_runner_stage_inputs_refuses_a_manifest_without_exactly_one_well_named_globa
     jq '.partitions[-1].kind = "study"' "$OUT/split_manifest.json" >"$m"
     stage
     expect_rc 2
-    expect_out "global"
+    expect_out "named global but its kind"
     rm -rf "$T/stage"
     jq '.partitions[0].kind = "global"' "$OUT/split_manifest.json" >"$m"
     stage
     expect_rc 2
-    expect_out "global"
+    expect_out "must be named exactly"
     rm -rf "$T/stage"
     # no global partition at all
     jq '.partitions |= map(select(.kind != "global"))' "$OUT/split_manifest.json" >"$m"
     stage
     expect_rc 2
-    expect_out "global"
+    expect_out "no global partition"
     rm -rf "$T/stage"
     # globals other than "global"
     jq '.globals = "split"' "$OUT/split_manifest.json" >"$m"
@@ -231,6 +237,22 @@ read_manifest() { # [PARTITIONS value] : RC and OUT_TEXT
     OUT_TEXT=$(read_manifest_body "${1:-}" 2>&1) || RC=$?
 }
 
+test_runner_gates_accept_an_output_whose_global_partition_is_named_underscore_global() {
+    adapt_with_underscore_global
+    expect_eq "$JOB_UNDERSCORE_RC" 0 || { cat "$T/job-underscore.log"; return 1; }
+    mkdir -p "$STUB_S3/runner-data/adapted/run-1"
+    cp -R "$T/o-underscore"/. "$STUB_S3/runner-data/adapted/run-1/"
+    stage
+    expect_rc 0
+    expect_eq "$(jq -r '.split.globalPartition' "$T/stage.json")" _global
+    [[ -s "$T/stage/_global-allConcepts.csv" ]] || fail "the _global partition is not staged"
+    cp -R "$T/o-underscore" "$T/in"
+    read_manifest
+    expect_rc 0
+    expect_out "PARTS=phs000000.c1 phs000000.c2 phs999999.c1 _global"
+    expect_out "ROWS _global 21"
+}
+
 test_runner_read_split_manifest_accepts_the_output() {
     cp -R "$OUT" "$T/in"
     read_manifest
@@ -250,7 +272,7 @@ test_runner_read_split_manifest_refuses_a_hyphenated_name_a_global_kind_on_a_stu
     jq '.partitions[0].kind = "global"' "$OUT/split_manifest.json" >"$T/in/split_manifest.json"
     read_manifest
     expect_rc 2
-    expect_out "global"
+    expect_out "must be named exactly"
     cp "$OUT/split_manifest.json" "$T/in/split_manifest.json"
     rm "$T/in/phs000000.c2-allConcepts.csv"
     read_manifest

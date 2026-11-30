@@ -2,13 +2,13 @@ Vendored, unmodified, from the in-boundary runner hpds-pheno-load. These are the
 split output (the adapter's contract); do not edit them here, re-copy them if the runner changes.
 
 repo:   avillach-jenkins-bdc-etl (SRCE GitLab), branch global-only-pheno
-commit: 816217c8c63763e608bbac060da751c6497e6816 (the three scripts); InputCheck.java stays as of d052492
+commit: 816217c8c63763e608bbac060da751c6497e6816 (all four files below as of that commit)
 
 file here                         path in the repo (under pipelines/hpds-pheno-load/)   blob sha
 scripts/stage-inputs.sh           scripts/stage-inputs.sh                               5eebd9a9d000261050ac1ee5ab8755edc215059e (816217c)
 lib.sh                            lib.sh                                                f24b9ee198f50aea053d755e6efb219b491a0a03 (816217c)
 flow-lib.sh                       flow-lib.sh                                           0cf1eab6d803c1d7753d41408ea0196a5c3a33ed (816217c)
-decrypt-check/InputCheck.java     decrypt-check/InputCheck.java                         b15fe9227a523573da8539e2ed3117c59b616fd6 (d052492)
+decrypt-check/InputCheck.java     decrypt-check/InputCheck.java                         be005874cb37b3c99c5cd83212b0f10b6438de47 (816217c)
 
 stage-inputs.sh sources ../lib.sh, so the scripts/ sub-directory is kept as in the runner. InputCheck needs
 commons-csv on the class path (the runner image bundles it); run-tests.sh finds one in ~/.m2 or takes CSV_JAR.

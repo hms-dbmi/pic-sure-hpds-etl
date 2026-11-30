@@ -63,10 +63,10 @@ import java.util.Optional;
  * {@code split_manifest.json}.
  *
  * <p>{@code --identity-studies} gives the generator's {@code global_allconcepts_identity_studies.csv}, which names the studies
- * of each source-id row; the generator writes those rows once per participant, not once per study. With it, each
- * id row goes to the partitions of its own studies that its patient holds (the report decides for a patient in one study as in
- * several, and an id row it does not list is rejected). Without it the row of a patient in several studies is copied to every
- * partition the patient holds (a warning), which is right only for patient-level ids; ids that are study-specific stop the run.
+ * of each source-id row; the generator writes those rows once per participant, not once per study. With it, an
+ * id row is kept, once, in the global partition when its patient holds a partition of one of its studies (the report decides for a
+ * patient in one study as in several, and an id row it does not list is rejected). Without it the ids of a patient in several studies
+ * are kept once in the global partition (a warning), which is right only for patient-level ids; ids that are study-specific stop the run.
  *
  * <p>Exit codes: 2 a guard or the manifest refuses (output under the legacy bucket or not empty, bad parameters,
  * a partition name the runner would refuse, a consent code that is not a positive integer and not allowed,
@@ -115,7 +115,7 @@ public class AdaptAllConceptsForCsvLoaderJob extends AbstractJob<AdaptAllConcept
                         ParamSpec.optional("allow-consent-codes", "Comma list of consent codes accepted although they are not positive "
                                 + "integers (default none)", "0,public"),
                         ParamSpec.optional("multi-study-ids", "copy (default): without --identity-studies, ids of patients in several "
-                                + "studies go to every partition they hold when they are patient-level (with a warning); refuse: any such patient stops the run", "copy"),
+                                + "studies are kept once, in the global partition, when they are patient-level (with a warning); refuse: any such patient stops the run", "copy"),
                         ParamSpec.optional("identity-studies", "global_allconcepts_identity_studies.csv of the generator (s3:// of a "
                                 + "versioned bucket, or a local path): the studies each source-id row applies to; when given it "
                                 + "decides every id row. Read by its current "
