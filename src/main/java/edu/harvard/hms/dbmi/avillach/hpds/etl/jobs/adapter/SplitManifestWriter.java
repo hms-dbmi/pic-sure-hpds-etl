@@ -22,9 +22,8 @@ final class SplitManifestWriter {
 
     static final String SPLIT_MANIFEST = "split_manifest.json";
     static final String REPORT = "report.json";
-    /** The partition of the rows of every patient, written unless {@code --global-mode=split}. */
-    static final String GLOBAL_PARTITION = AdaptationEngine.GLOBAL;
-    static final String GLOBAL_FILE = GLOBAL_PARTITION + "-allConcepts.csv";
+    /** What the manifest's {@code globals} field says: the global rows are in the global partition only. */
+    static final String GLOBALS = "global";
     static final String KIND_STUDY = "study";
     static final String KIND_GLOBAL = "global";
 
@@ -53,22 +52,24 @@ final class SplitManifestWriter {
             entry.put("patients", e.patientsOf(p));
             partitions.add(entry);
         }
-        if (meta.options().globalMode().toGlobalPartition()) {
-            partitions.add(globalEntry(e));
-        }
+        partitions.add(globalEntry(e));
         m.put("partitions", partitions);
         return m;
     }
 
-    /** The partition {@code global}: its name, kind, file, rows and the patients that have a row in it. */
+    /** The global partition: its name (as the input names it), kind, file, rows and the patients that have a row in it. */
     private static Map<String, Object> globalEntry(AdaptationEngine e) {
         Map<String, Object> entry = new LinkedHashMap<>();
-        entry.put("name", GLOBAL_PARTITION);
+        entry.put("name", e.globalName());
         entry.put("kind", KIND_GLOBAL);
-        entry.put("file", GLOBAL_FILE);
+        entry.put("file", globalFile(e));
         entry.put("rows", e.globalPartitionRows);
         entry.put("patients", e.patientsOfGlobalPartition());
         return entry;
+    }
+
+    static String globalFile(AdaptationEngine e) {
+        return e.globalName() + "-allConcepts.csv";
     }
 
     static Map<String, Object> report(RunMeta meta, AdaptationEngine e) {
@@ -91,7 +92,7 @@ final class SplitManifestWriter {
             identity.put("rowsRead", e.identityRowsRead);
             identity.put("rowsKept", e.identityRowsKept);
         }
-        identity.put("idRowRouting", e.identityStudiesGiven() ? "by-study-ids" : "copy-to-every-partition");
+        identity.put("idRowRouting", e.identityStudiesGiven() ? "by-study-ids" : "global-partition");
         if (!e.identityStudiesGiven()) {
             identity.put("idRowsWrittenWithoutReport", e.idRowsWrittenWithoutReport);
             identity.put("idRowsCopiedWithoutReport", e.idRowsCopiedWithoutReport);
@@ -124,7 +125,6 @@ final class SplitManifestWriter {
             entry.put("patients", e.patientsOf(p));
             entry.put("rowsRead", t.input);
             entry.put("rowsWrittenFromPartition", t.written);
-            entry.put("rowsWrittenFromGlobal", e.globalRows[p.index()]);
             entry.put("rejected", t.rejected);
             entry.put("rejectedByCode", t.rejectedByCode);
             entry.put("dropped", t.droppedDetail());
@@ -132,12 +132,10 @@ final class SplitManifestWriter {
             entry.put("balanced", t.balanced());
             partitions.add(entry);
         }
-        if (meta.options().globalMode().toGlobalPartition()) {
-            partitions.add(globalEntry(e));
-        }
+        partitions.add(globalEntry(e));
         m.put("partitions", partitions);
         Map<String, Object> gp = new LinkedHashMap<>();
-        gp.put("written", meta.options().globalMode().toGlobalPartition());
+        gp.put("written", true);
         gp.put("rows", e.globalPartitionRows);
         gp.put("patients", e.patientsOfGlobalPartition());
         m.put("globalPartition", gp);
@@ -156,7 +154,7 @@ final class SplitManifestWriter {
         input.put("rowCount", meta.manifestRows());
         m.put("input", input);
         m.put("output", meta.output());
-        m.put("globals", meta.options().globalMode().text());
+        m.put("globals", GLOBALS);
         Map<String, Object> opts = new LinkedHashMap<>();
         opts.put("studies", meta.options().studies());
         opts.put("maxRejectFraction", meta.options().maxRejectFraction());
@@ -206,7 +204,7 @@ final class SplitManifestWriter {
     private static Map<String, Long> rejectsByFile(AdaptationEngine e) {
         Map<String, Long> out = new TreeMap<>();
         if (e.global.rejected > 0) {
-            out.put(AdaptationEngine.GLOBAL, e.global.rejected);
+            out.put(e.globalName(), e.global.rejected);
         }
         for (Tally t : e.parts) {
             if (t.rejected > 0) {

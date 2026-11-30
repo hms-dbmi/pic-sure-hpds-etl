@@ -28,41 +28,37 @@ import java.util.TreeMap;
  * The adapter's three streaming passes over a manifest's files, writing to local scratch files:
  * <ol>
  *   <li>the global file, to learn which partitions each patient holds ({@link PatientConsentIndex});</li>
- *   <li>the global file again, routing each row (see below) into the partitions' files;</li>
+ *   <li>the global file again, deciding for each row (see below) whether it is kept, and writing it to the global partition;</li>
  *   <li>each partition file, whose rows are checked against the index and appended.</li>
  * </ol>
  * Every file is read by its manifest version id and its MD5 is computed while streaming; a mismatch is a
  * {@link DataException} naming the partition. Nothing is held per row except what the routing needs: the
  * patient index, the id rows of patients in several studies, and counters (a patient count per partition lives in the index).
  *
- * <p><b>Global routing</b> (D1: study-scoped, D2: copy):
+ * <p><b>Global rows</b> (D1: study-scoped; a kept row is written once, to the global partition):
  * <ul>
- *   <li>{@code _consents} with text {@code S.cN} and no number: that partition only;</li>
- *   <li>{@code _studies_consents\S\...}: every partition of study S that the patient holds;</li>
+ *   <li>{@code _consents} with text {@code S.cN} and no number: kept when {@code S.cN} is an in-scope partition of the manifest;</li>
+ *   <li>{@code _studies_consents\S\...}: kept when the patient holds a partition of study S;</li>
  *   <li>{@code _source_subject_id}, {@code _source_sample_id}: with the generator's identity report
  *       ({@code --identity-studies}) the report is authoritative for every id row, of a patient in one study as of one in
- *       several: the row goes to the held partitions of the studies the report lists for it, and only those. A listed row
+ *       several: the row is kept when the patient holds a partition of one of the studies the report lists for it. A listed row
  *       whose studies are none the patient holds a partition of is dropped (counted: study not held, or left out by
  *       {@code --studies}); a row the report does not list is rejected ({@code ID_ROW_NOT_IN_IDENTITY_STUDIES}). The index
  *       holds only the consents that are partitions of the manifest, so it cannot say which study an id row belongs to even
  *       for a patient it sees in one study. The generator lists every id row it writes (those of one study too), and writes
  *       each once; a repeat for a patient in several studies is a duplicate, merged. Without the report an id row of a
- *       patient in one study goes to every partition the patient holds, as read (not de-duplicated, which keeps memory
- *       flat), and for a patient in several studies {@code --multi-study-ids=copy} copies the row to every partition the
- *       patient holds. That is right only when the ids are patient-level: the older generator wrote a participant's ids once
+ *       patient in one study is kept as read (not de-duplicated, which keeps memory flat), and for a patient in several
+ *       studies {@code --multi-study-ids=copy} keeps each distinct row once. That is right only when the ids are patient-level: the older generator wrote a participant's ids once
  *       per study, so each distinct id row must occur exactly k times for a patient in k studies. Fewer means the ids are
  *       study-specific and the run stops ({@code ID_ROWS_NOT_PATIENT_LEVEL}); more are duplicates, merged.</li>
  *   <li>any other path: rejected {@code UNKNOWN_GLOBAL_PATH}; a patient with no consent in scope: dropped, counted.</li>
  * </ul>
  *
- * <p><b>Global mode</b> ({@code --global-mode}) decides where an accepted global row is written. {@code split}: to the study
- * partitions it is routed to (above). {@code global}: once, to the partition {@code global}, and not to any study partition.
- * {@code both}: to both. The routing above is the same in every mode: a row is in the partition {@code global} exactly when
- * it would be written to at least one study partition (a row of a patient with no consent in scope, of a study left out,
- * dropped or rejected, is in neither), so that partition's content does not depend on the mode; an id row of a patient in
- * several studies is written there once. The study partitions then hold their own
- * data rows only in {@code global} mode. Rows written count once per file, so a row routed to n study partitions and the
- * global partition is n+1 written and n copies.
+ * <p><b>Global layout</b>: an accepted global row is written once, to the global partition (named as the manifest names it,
+ * {@code global} or {@code _global}), and to no study partition; the study partitions hold their own data rows only. The
+ * routing above decides whether a row is written at all: a row is in the global partition exactly when it is routed to at
+ * least one study partition (a row of a patient with no consent in scope, of a study left out, dropped or rejected, is
+ * not), so an id row of a patient in several studies is written there once.
  *
  * <p><b>Stopgap drops</b> (both default to reject): {@code --foreign-study-rows=drop} counts a partition row under another
  * study's tree as dropped instead of rejected, and {@code --unmatched-consent-rows=drop} does the same for a global
@@ -84,7 +80,6 @@ final class AdaptationEngine {
     static final String IDENTITY_STUDIES_FORMAT = "IDENTITY_STUDIES_FORMAT";
     static final String IDENTITY_STUDIES_CONFLICT = "IDENTITY_STUDIES_CONFLICT";
     static final String IDENTITY_STUDIES_HEADER = "concept,hpds_id,value,study_count,study_ids";
-    static final String GLOBAL = "global";
 
     /** Lines kept per rejects file; the counts are always complete. */
     static final long REJECT_LINES_CAP = 100_000;
@@ -106,9 +101,10 @@ final class AdaptationEngine {
     private final int inScope;
 
     final PatientConsentIndex index;
-    final Tally global = new Tally(GLOBAL);
+    final Tally global;
+    /** The global partition's name as the manifest gives it: the name of its output file and of its rejects. */
+    private final String globalName;
     final Tally[] parts;
-    final long[] globalRows;
     final Map<String, String> md5Seen = new TreeMap<>();
     final List<String> warnings = new ArrayList<>();
     /** The first message per file and reject code, for the report (never a patient's values). */
@@ -123,11 +119,11 @@ final class AdaptationEngine {
     String identityStudiesMd5;
     long identityRowsRead;
     long identityRowsKept;
-    /** Id rows of multi-study patients that were copied to every partition because there is no identity report. */
+    /** Distinct id rows of multi-study patients that were kept, once, in the global partition because there is no identity report. */
     long idRowsCopiedWithoutReport;
-    /** Every id row written to a partition without an identity report, those of single-study patients included. */
+    /** Every id row written to the global partition without an identity report, those of single-study patients included. */
     long idRowsWrittenWithoutReport;
-    /** Rows written to the partition {@code global}. */
+    /** Rows written to the global partition (named {@link #globalName()}). */
     long globalPartitionRows;
 
     private final AdapterRowCheck check = new AdapterRowCheck();
@@ -164,8 +160,9 @@ final class AdaptationEngine {
         this.index = new PatientConsentIndex(plan.studyOfPartition());
         int n = plan.partitions.size();
         this.inScope = n;
+        this.globalName = plan.global.partition();
+        this.global = new Tally(globalName);
         this.parts = new Tally[n];
-        this.globalRows = new long[n];
         for (PartitionSpec p : plan.partitions) {
             parts[p.index()] = new Tally(p.name());
         }
@@ -174,7 +171,7 @@ final class AdaptationEngine {
     /** Runs the three passes. Throws {@link DataException} on a file that is not what the manifest says. */
     void run() throws IOException {
         log.info("Pass 1/3: reading the consents of {}", plan.global.partition());
-        scan(GLOBAL, plan.global, this::indexConsents);
+        scan(globalName, plan.global, this::indexConsents);
         log.info("{} patient(s) hold a consent in scope; {} hold consents of several studies", index.patients(),
                 index.multiStudyPatients());
         if (options.refuseMultiStudy() && index.multiStudyPatients() > 0) {
@@ -186,7 +183,7 @@ final class AdaptationEngine {
             readIdentityStudies();
         }
         log.info("Pass 2/3: routing the global rows");
-        scan(GLOBAL, plan.global, this::routeGlobal);
+        scan(globalName, plan.global, this::routeGlobal);
         flushMultiStudyIds();
         identityStudies = new HashMap<>(); // the report can be gigabytes; nothing reads it after the global file
         studySets = new HashMap<>();
@@ -296,25 +293,25 @@ final class AdaptationEngine {
             return;
         }
         if (!accepts(rec)) {
-            reject(GLOBAL, global, rec, check.code(), check.message());
+            reject(globalName, global, rec, check.code(), check.message());
             return;
         }
         int patient = check.patient();
         switch (kind()) {
             case CONSENTS -> {
                 if (!check.nval().isEmpty()) {
-                    reject(GLOBAL, global, rec, AdapterRowCheck.NUMERIC_NVAL, "a _consents row with a numeric value grants nothing");
+                    reject(globalName, global, rec, AdapterRowCheck.NUMERIC_NVAL, "a _consents row with a numeric value grants nothing");
                     return;
                 }
                 Integer partition = plan.partitionIndex.get(check.tval());
                 if (partition != null && partition < inScope) {
-                    deliver(patient, check.outputLine(), new int[]{partition});
+                    deliver();
                 } else if (partition != null) {
                     global.excludedStudy++;
                 } else if (options.dropUnmatchedConsentRows()) {
                     global.dropUnmatchedConsent(check.tval());
                 } else {
-                    reject(GLOBAL, global, rec, CONSENT_NOT_IN_MANIFEST, "the consent '" + abbreviate(check.tval())
+                    reject(globalName, global, rec, CONSENT_NOT_IN_MANIFEST, "the consent '" + abbreviate(check.tval())
                             + "' is not a partition of the manifest");
                 }
             }
@@ -322,7 +319,7 @@ final class AdaptationEngine {
                 String study = check.segments()[1];
                 Integer studyIdx = plan.studyIndex.get(study);
                 if (studyIdx == null) {
-                    reject(GLOBAL, global, rec, CONSENT_NOT_IN_MANIFEST, "the study '" + abbreviate(study)
+                    reject(globalName, global, rec, CONSENT_NOT_IN_MANIFEST, "the study '" + abbreviate(study)
                             + "' has no partition in the manifest");
                 } else if (studyIdx >= plan.studiesInScope) {
                     global.excludedStudy++;
@@ -333,14 +330,14 @@ final class AdaptationEngine {
                     if (targets.length == 0) {
                         global.studyNotHeld++;
                     } else {
-                        deliver(patient, check.outputLine(), targets);
+                        deliver();
                     }
                 }
             }
             case IDS -> routeIdRow(rec, patient);
-            case NON_CANONICAL -> reject(GLOBAL, global, rec, AdapterRowCheck.NON_CANONICAL_PATH,
+            case NON_CANONICAL -> reject(globalName, global, rec, AdapterRowCheck.NON_CANONICAL_PATH,
                     "a reserved global path written other than exactly (case matters)");
-            default -> reject(GLOBAL, global, rec, UNKNOWN_GLOBAL_PATH, "not a global path the adapter knows: '"
+            default -> reject(globalName, global, rec, UNKNOWN_GLOBAL_PATH, "not a global path the adapter knows: '"
                     + abbreviate(check.path()) + "'");
         }
     }
@@ -354,7 +351,7 @@ final class AdaptationEngine {
             global.excludedStudy++; // the patient's consents are all in studies --studies left out
         } else if (!identityStudiesGiven()) {
             if (index.studyCount(patient) == 1) {
-                deliver(patient, check.outputLine(), held);
+                deliver();
                 idRowsWrittenWithoutReport++;
             } else {
                 buffer(patient, null);
@@ -365,14 +362,14 @@ final class AdaptationEngine {
             // the patient's id rows belong to
             StudySet studies = identityStudies.get(identityKey(check.segments()[0], patient, check.tval()));
             if (studies == null) {
-                reject(GLOBAL, global, rec, ID_ROW_NOT_IN_IDENTITY_STUDIES, "the identity report does not list this id row, so its "
+                reject(globalName, global, rec, ID_ROW_NOT_IN_IDENTITY_STUDIES, "the identity report does not list this id row, so its "
                         + "study is not known");
             } else if (index.studyCount(patient) == 1) {
                 int[] targets = partitionsOfStudies(held, studies.indexes());
                 if (targets.length == 0) {
                     notRouted(studies.indexes(), 1);
                 } else {
-                    deliver(patient, check.outputLine(), targets);
+                    deliver();
                 }
             } else {
                 buffer(patient, studies.indexes());
@@ -402,38 +399,23 @@ final class AdaptationEngine {
         }
     }
 
-    /** Writes one global row as the global mode says (see {@link #write}). */
-    private void deliver(int patient, String line, int[] targets) throws IOException {
+    /** Writes the current global row to the global partition. */
+    private void deliver() throws IOException {
         noteTimestamp();
-        write(line, targets);
+        write(check.outputLine());
+    }
+
+    /** Writes {@code line}, a global row, once to the global partition. */
+    private void write(String line) throws IOException {
+        out.write(globalName, line);
+        globalPartitionRows++;
+        global.written++;
     }
 
     /**
-     * Writes {@code line}, a global row, as the global mode says: once to each of {@code targets} (the study
-     * partitions it is routed to, at least one) and/or once to the partition {@code global}.
-     */
-    private void write(String line, int[] targets) throws IOException {
-        int writes = 0;
-        if (options.globalMode().toStudyPartitions()) {
-            for (int t : targets) {
-                out.write(plan.partitions.get(t).name(), line);
-                globalRows[t]++;
-            }
-            writes += targets.length;
-        }
-        if (options.globalMode().toGlobalPartition()) {
-            out.write(GLOBAL, line);
-            globalPartitionRows++;
-            writes++;
-        }
-        global.written += writes;
-        global.copies += writes - 1;
-    }
-
-    /**
-     * After the whole global file: each multi-study patient's distinct id rows are written once to the partitions they
-     * apply to. With the identity report those are the partitions of the studies it lists for the row; without it every
-     * partition the patient holds, which is only right when the row occurred once per study (else the run stops).
+     * After the whole global file: each multi-study patient's distinct id rows are written once to the global partition. With
+     * the identity report a row is kept only when the patient holds a partition of one of the studies it lists for the row;
+     * without it every row is kept, which is only right when the row occurred once per study (else the run stops).
      */
     private void flushMultiStudyIds() throws IOException {
         boolean byStudy = identityStudiesGiven();
@@ -451,7 +433,7 @@ final class AdaptationEngine {
                     notRouted(row.studies, row.count);
                     continue;
                 }
-                write(e.getKey(), targets);
+                write(e.getKey());
                 if (byStudy) {
                     global.duplicates += row.count - 1;
                 } else {
@@ -484,9 +466,9 @@ final class AdaptationEngine {
         }
         if (violations > 0) {
             throw new DataException(ID_ROWS_NOT_PATIENT_LEVEL + ": " + violations + " source-id row(s) of patients in several studies "
-                    + "do not occur once per study, so the ids are study-specific and copying them to every partition would "
-                    + "attribute them to the wrong study. Give --identity-studies (the generator's "
-                    + "global_allconcepts_identity_studies.csv) to route each row to its own studies. First: " + examples);
+                    + "do not occur once per study, so the ids are study-specific and keeping them whichever study they belong to "
+                    + "would attribute them to the wrong study. Give --identity-studies (the generator's "
+                    + "global_allconcepts_identity_studies.csv) to decide each row by its own studies. First: " + examples);
         }
     }
 
@@ -735,9 +717,9 @@ final class AdaptationEngine {
         return index.patientsHoldingBelow(inScope);
     }
 
-    /** Rows written to the partition's file: its own rows plus the global rows delivered to it. */
+    /** Rows written to the partition's file. */
     long rowsWritten(PartitionSpec p) {
-        return parts[p.index()].written + globalRows[p.index()];
+        return parts[p.index()].written;
     }
 
     long totalInput() {
@@ -780,11 +762,12 @@ final class AdaptationEngine {
         return n;
     }
 
-    AdapterOptions.GlobalMode globalMode() {
-        return options.globalMode();
+    /** The global partition's name, as the manifest gives it. */
+    String globalName() {
+        return globalName;
     }
 
-    /** True when {@code --identity-studies} was given: it is then read, in every global mode, and decides every id row. */
+    /** True when {@code --identity-studies} was given: it is then read and decides every id row. */
     boolean identityStudiesGiven() {
         return options.identityStudies() != null;
     }
@@ -794,17 +777,16 @@ final class AdaptationEngine {
     }
 
     /**
-     * Set when id rows were written to partitions without an identity report (null otherwise): each is in the partitions of
-     * every study its patient holds a partition of, which is only right when the ids are patient-level.
+     * Set when id rows were written to the global partition without an identity report (null otherwise): each is kept whichever
+     * study it belongs to, which is only right when the ids are patient-level.
      */
     String identityNote() {
         if (identityStudiesGiven() || idRowsWrittenWithoutReport == 0) {
             return null;
         }
         return idRowsWrittenWithoutReport + " source-id row(s) were written without an identity report (" + idRowsCopiedWithoutReport
-                + " of them of patients in several studies, copied to every partition the patient holds); no --identity-studies report "
-                + "was given, so an id row can be in a study it does not belong to unless the ids are patient-level"
-                + (options.globalMode().toStudyPartitions() ? "" : " (in global mode this decides only which rows the partition global holds)");
+                + " of them of patients in several studies, kept once in the global partition); no --identity-studies report "
+                + "was given, so an id row is kept whichever study it belongs to, which is right only when the ids are patient-level";
     }
 
     long totalCopies() {

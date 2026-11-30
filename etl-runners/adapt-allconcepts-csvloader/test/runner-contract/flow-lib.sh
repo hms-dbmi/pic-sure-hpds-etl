@@ -9,7 +9,7 @@
 # variable, an environment variable, an argument or a log line.
 #
 # Globals the entrypoint sets before the first call:
-#   FLOW FLOW_LOADER KEY_MODE KEY_FILE IN_DIR OUT_DIR WORK_DIR REPORT_DIR STATE APP_DIR CAPABILITIES_FILE PARTITIONS SPLIT_RUN_ID
+#   FLOW FLOW_LOADER KEY_MODE KEY_S3_URI KEY_FILE IN_DIR OUT_DIR WORK_DIR REPORT_DIR STATE APP_DIR CAPABILITIES_FILE PARTITIONS SPLIT_RUN_ID
 #   PARALLEL_JVMS SORT_BUFFER JAVA_EXTRA_OPTS LOADER_JAVA_OPTS DISK_CHECK STARTED_AT KEY_DIR KEY_LEAK KEY_READY SUFFIX_AWARE PARTS
 # A flow script defines flow_main (and FLOW_LOADER, flow_resolve for its own checks) and calls the helpers below in the order
 # validate -> load -> checks -> manifest.
@@ -73,8 +73,10 @@ write_report() { # status exit-code
                   + [$r[] | select(.likelySecondsTimestamps > 0)
                      | "\(.name): \(.likelySecondsTimestamps) rows have a timestamp below 1e11 (epoch seconds, not milliseconds?)"]
                   + [$r[] | select((.skippedRows // 0) > 0) | "\(.name): \(.skippedRows) rows hold no value and stored no observation"]
-                  + [$r[] | .name as $name | (.inputWarnings // {}) | to_entries[] | select(.value > 0)
+                  + [$r[] | .name as $name | (.inputWarnings // {}) | to_entries[] | select(.value > 0 and .key != "recordsWithValueAsLastSegment")
                      | "\($name): \(.value) \(.key) (accepted: the loader skips or tolerates them)"]
+                  + [$r[] | select((.inputWarnings.recordsWithValueAsLastSegment // 0) > 0)
+                     | "\(.name): \(.inputWarnings.recordsWithValueAsLastSegment) rows whose text value is the last path segment (stored under the parent path by PICSURELoader, and by CSVLoader only with -Dhpds.csvloader.rollUpVarNames=true)"]
                   + ($extraWarnings | split("\n") | map(select(length > 0)))),
          partitions: $r,
          totals: {partitions: ($r | length), rows: ([$r[].rows] | add // 0), observations: ([$r[].observations // 0] | add // 0)}} + $extra[0]' \
@@ -156,7 +158,8 @@ setup_dirs() {
 
 # resolve_common : checks that do not depend on the flow
 resolve_common() {
-    case $KEY_MODE in secret | ephemeral) ;; *) die 5 "KEY_MODE must be secret or ephemeral (got '$KEY_MODE')" ;; esac
+    case $KEY_MODE in secret | s3 | ephemeral) ;; *) die 5 "KEY_MODE must be secret, s3 or ephemeral (got '$KEY_MODE')" ;; esac
+    [ "$KEY_MODE" != s3 ] || [ -n "${KEY_S3_URI:-}" ] || die 5 "KEY_MODE=s3 needs KEY_S3_URI (the source recorded in manifest.json)"
     case $DISK_CHECK in fail | warn) ;; *) die 5 "DISK_CHECK must be fail or warn (got '$DISK_CHECK')" ;; esac
     [ -f "$CAPABILITIES_FILE" ] || die 5 "capabilities file $CAPABILITIES_FILE is missing (is this the hpds-pheno-load image?)"
     [ -f "$APP_DIR/decrypt-check.jar" ] || die 5 "$APP_DIR/decrypt-check.jar is missing"
@@ -203,7 +206,7 @@ prepare_key() {
         key_file_ok "$KEY_FILE" || rc=$?
         case $rc in
             0) ;;
-            1) die 5 "KEY_MODE=secret but the key file $KEY_FILE is missing or unreadable" ;;
+            1) die 5 "KEY_MODE=$KEY_MODE but the key file $KEY_FILE is missing or unreadable" ;;
             2) die 5 "the key file $KEY_FILE must hold exactly one line" ;;
             *) die 5 "the key file $KEY_FILE must hold 16, 24 or 32 printable characters on one line" ;;
         esac
@@ -214,8 +217,9 @@ prepare_key() {
 
 # ---------------------------------------------------------------------------------------------------------------------------
 # Verification of one loaded partition: loader exit, log patterns, files, DecryptCheck, counts.
-# Sets VERIFY_ERR (empty = ok) and VERIFY_CONCEPTS / VERIFY_OBS. Reads $STATE/check/<name>.json: rows, and distinctRawConcepts (the
-# most concepts the partition may hold; absent = rows, since every stored concept has at least one observation).
+# Sets VERIFY_ERR (empty = ok) and VERIFY_CONCEPTS / VERIFY_OBS. Reads $STATE/check/<name>.json: rows, and distinctEffectiveConcepts (the
+# most concepts the partition may hold: distinct paths after the loaders' path rules, see InputCheck.java; state files of older runs have
+# distinctRawConcepts instead, which can be too low; absent = rows, since every stored concept has at least one observation).
 # ---------------------------------------------------------------------------------------------------------------------------
 verify_partition() { # NAME DIR LOADER_RC LOGFILE
     local p=$1 dir=$2 lrc=$3 logfile=$4 f problems summary mrows distinct
@@ -223,7 +227,7 @@ verify_partition() { # NAME DIR LOADER_RC LOGFILE
     VERIFY_CONCEPTS=0
     VERIFY_OBS=0
     mrows=$(jq -r '.rows' "$STATE/check/$p.json")
-    distinct=$(jq -r '.distinctRawConcepts // .rows' "$STATE/check/$p.json")
+    distinct=$(jq -r '.distinctEffectiveConcepts // .distinctRawConcepts // .rows' "$STATE/check/$p.json")
     [ "$lrc" -eq 0 ] || VERIFY_ERR="$VERIFY_ERR; $FLOW_LOADER exited $lrc"
     problems=$(log_problems "$logfile" | tr '\n' ',' | sed 's/,$//')
     [ -z "$problems" ] || VERIFY_ERR="$VERIFY_ERR; log contains: $problems"
@@ -243,7 +247,7 @@ verify_partition() { # NAME DIR LOADER_RC LOGFILE
                 VERIFY_ERR="$VERIFY_ERR; DecryptCheck printed no summary"
             else
                 if [ "$VERIFY_CONCEPTS" -lt 1 ] || [ "$VERIFY_CONCEPTS" -gt "$distinct" ]; then
-                    VERIFY_ERR="$VERIFY_ERR; $VERIFY_CONCEPTS concepts stored, expected 1..$distinct (distinct raw concept paths)"
+                    VERIFY_ERR="$VERIFY_ERR; $VERIFY_CONCEPTS concepts stored, expected 1..$distinct (distinct concept paths after the loader's path rules)"
                 fi
                 if [ "$VERIFY_OBS" -gt "$mrows" ]; then
                     VERIFY_ERR="$VERIFY_ERR; $VERIFY_OBS observations stored from only $mrows rows"
@@ -295,7 +299,7 @@ fail_partition() { # NAME ATTEMPTS MESSAGE
 # The two split flows share these: split_manifest.json, the input check of a partition file, the disk estimate, the workers
 # ---------------------------------------------------------------------------------------------------------------------------
 read_split_manifest() {
-    local m="$IN_DIR/split_manifest.json" ok name kind rows file lc want found r
+    local m="$IN_DIR/split_manifest.json" ok name kind rows file lc want found r global_name
     [ -f "$m" ] || die 2 "$m is missing: the input must be a split-allconcepts-by-consent output directory"
     jq -e . "$m" >/dev/null 2>&1 || die 2 "split_manifest.json is not valid JSON"
     ok=$(jq -r '
@@ -307,10 +311,9 @@ read_split_manifest() {
         then "every partition needs a string name, kind and file and a whole-number rows"
         else "ok" end' "$m")
     [ "$ok" = ok ] || die 2 "split_manifest.json: $ok"
-    # D-GLOBAL: global partitions have no consent to be served under; the splitter must have used globals=by-patient.
-    if [ -n "$(jq -r '.partitions[] | select(.kind == "global") | .name' "$m" | sed -n 1p)" ]; then
-        die 2 "split_manifest.json lists global partition(s) ($(jq -r '[.partitions[] | select(.kind == "global") | .name] | join(",")' "$m")): split with globals=by-patient"
-    fi
+    # The global layout: exactly one partition of kind "global" (named global or _global), globals "global"; it is always loaded.
+    split_manifest_check "$m" || die 2 "split_manifest.json: $MANIFEST_REASON"
+    global_name=$(global_partition_name "$m")
     lc=$(jq -r '.partitions[].name' "$m" | tr '[:upper:]' '[:lower:]' | LC_ALL=C sort | uniq -d | sed -n 1p)
     [ -z "$lc" ] || die 2 "split_manifest.json: duplicate partition name (case-insensitive): $lc"
 
@@ -334,9 +337,9 @@ read_split_manifest() {
         if [ "${#sel_names[@]}" -gt 0 ]; then
             want=0
             for r in "${sel_names[@]}"; do [ "$r" != "$name" ] || want=1; done
-            [ "$want" = 1 ] || continue
+            # PARTITIONS narrows the study partitions; the global partition is always part of the run
+            [ "$want" = 1 ] || [ "$kind" = global ] || continue
         fi
-        [ "$kind" = study ] || die 2 "partition $name has kind '$kind'; only 'study' partitions are loaded"
         if ! valid_partition_name "$name" "$SUFFIX_AWARE"; then
             die 2 "partition name '$name' is refused: $NAME_REASON"
         fi
@@ -346,16 +349,26 @@ read_split_manifest() {
         [ -s "$IN_DIR/$file" ] || die 2 "partition $name: $file is empty"
         [ "$rows" -gt 0 ] || die 2 "partition $name: the split manifest lists 0 rows"
         printf '%s' "$rows" >"$STATE/meta/$name.rows"
+        printf '%s' "$kind" >"$STATE/meta/$name.kind"
         PARTS+=("$name")
         count=$((count + 1))
     done < <(jq -r '.partitions[] | [.name, .kind, (.rows | tostring), .file] | @tsv' "$m")
     if [ "${#sel_names[@]}" -gt 0 ]; then
         for r in "${sel_names[@]}"; do
-            [ -f "$STATE/meta/$r.rows" ] || die 5 "PARTITIONS names '$r', which is not a partition in split_manifest.json"
+            if [ ! -f "$STATE/meta/$r.rows" ]; then
+                die 5 "PARTITIONS names '$r', which is not a partition in split_manifest.json"
+            fi
         done
     fi
     [ "$count" -gt 0 ] || die 5 "no partitions selected"
+    write_globals_report "$global_name"
     log "selected $count partition(s) of $(jq '.partitions | length' "$m") in the split manifest"
+}
+
+# write_globals_report GLOBAL_NAME : the "globals" section of report.json (this flow's own report-extra): the layout, always "global",
+# and the name of the global partition as the input calls it (global or _global).
+write_globals_report() {
+    jq -n --arg name "$1" '{globals: {layout: "global", globalPartition: $name}}' >"$STATE/report-extra.json"
 }
 
 # Phase 1 (split flows): check input of one partition (worker; always exits 0, the verdict is in the state files)
@@ -384,9 +397,9 @@ check_one() {
         note_fail 2 "partition $p: $((lines - blank)) non-empty lines but $rows CSV records (embedded line breaks cannot be sorted safely)"
         return 0
     fi
-    jq -n --arg name "$p" --argjson ic "$json" --argjson blank "$blank" \
-        '{name: $name, rows: $ic.rows, distinctRawConcepts: $ic.distinctConcepts, zeroTimestamps: $ic.zeroTimestamps,
-          likelySecondsTimestamps: $ic.likelySecondsTimestamps, inputWarnings: ($ic.warnings + {blankLines: $blank})}' >"$STATE/check/$p.json"
+    jq -n --arg name "$p" --arg kind "$(cat "$STATE/meta/$p.kind")" --argjson ic "$json" --argjson blank "$blank" \
+        '{name: $name, kind: $kind, rows: $ic.rows, distinctRawConcepts: $ic.distinctConcepts, distinctEffectiveConcepts: $ic.distinctEffectiveConcepts,
+          zeroTimestamps: $ic.zeroTimestamps, likelySecondsTimestamps: $ic.likelySecondsTimestamps, inputWarnings: ($ic.warnings + {blankLines: $blank})}' >"$STATE/check/$p.json"
 }
 
 run_workers() { # SUBCOMMAND : run it for every partition, PARALLEL_JVMS_EFFECTIVE at a time
@@ -412,26 +425,39 @@ require_results() {
     stop_if_failed
 }
 
-# write_split_manifest : OUT_DIR/manifest.json of a split flow, written last
+# key_manifest_json : the key{} object of manifest.json. Only s3 mode adds the source, the sha256 of the key file bytes (a byte-exact copy of the S3 object, the digest a release records for its
+# encryption_key) and textSha256, the digest of the key text as the HPDS reader takes it (trimmed); never the key.
+key_manifest_json() {
+    if [ "$KEY_MODE" = s3 ]; then
+        jq -n --arg m "$KEY_MODE" --arg src "${KEY_S3_URI:-}" --arg sha "$(sha256_of "$KEY_FILE")" --arg tsha "$(key_sha256 "$KEY_FILE")" \
+            '{mode: $m, servable: true, source: $src, sha256: $sha, textSha256: $tsha}'
+    else
+        jq -n --arg m "$KEY_MODE" '{mode: $m, servable: ($m == "secret")}'
+    fi
+}
+
+# write_split_manifest : OUT_DIR/manifest.json of a split flow, written last. Top level: "globals" (always "global": the layout of the
+# input, checked by read_split_manifest); every partition entry has "kind" (study | global), the global partition keeps the name the
+# input gives it (global or _global); "split.globals" has the value of split_manifest.json as written.
 write_split_manifest() {
     local m="$IN_DIR/split_manifest.json"
     slurp_dir_to "$STATE/result" "$STATE/results.json"
     jq -n \
         --arg flow "$FLOW" --arg loader "$FLOW_LOADER" --arg jarSha "$(sha256_of "$LOADER_JAR")" \
         --arg sha "$(cap_get "$CAPABILITIES_FILE" pic_sure_sha)" --arg ref "$(cap_get "$CAPABILITIES_FILE" pic_sure_ref)" \
-        --arg keyMode "$KEY_MODE" --arg runId "$SPLIT_RUN_ID" --arg msha "$(sha256_of "$m")" \
+        --argjson key "$(key_manifest_json)" --arg runId "$SPLIT_RUN_ID" --arg msha "$(sha256_of "$m")" \
         --rawfile requested <(printf '%s' "$PARTITIONS") --argjson n "$PARALLEL_JVMS_EFFECTIVE" --arg created "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
         --slurpfile split "$m" --slurpfile results "$STATE/results.json" '
         $results[0] as $r |
         {schema: 2, flow: $flow, createdAt: $created,
          loader: {name: $loader, jarSha256: $jarSha, parallelJvms: $n},
          picSure: {sha: $sha, ref: $ref},
-         key: {mode: $keyMode, servable: ($keyMode == "secret")},
+         key: $key,
          input: {mode: "split"},
-         split: {runId: (if $runId == "" then null else $runId end), manifestSha256: $msha, input: ($split[0].input // null),
-                 globals: ($split[0].globals // null)},
+         globals: "global",
+         split: {runId: (if $runId == "" then null else $runId end), manifestSha256: $msha, input: ($split[0].input // null), globals: ($split[0].globals // null)},
          requestedPartitions: $requested,
-         partitions: ($r | map({name, rows, observations, concepts, skippedRows, zeroTimestamps, likelySecondsTimestamps,
+         partitions: ($r | map({name, kind, rows, observations, concepts, skippedRows, zeroTimestamps, likelySecondsTimestamps,
                                 inputWarnings, attempts, files})),
          totals: {partitions: ($r | length), rows: ([$r[].rows] | add), observations: ([$r[].observations] | add)}}' \
         >"$OUT_DIR/manifest.json.tmp"

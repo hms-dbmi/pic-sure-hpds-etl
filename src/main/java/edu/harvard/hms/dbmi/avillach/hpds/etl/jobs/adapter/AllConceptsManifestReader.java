@@ -17,14 +17,16 @@ import java.util.regex.Pattern;
 
 /**
  * Reads {@code allConcepts_manifest.csv} as {@code GenerateAllConceptsManifestJob} writes it (header
- * {@code partition,s3_uri,version_id,last_updated,md5}; row 1 {@code global}, then {@code {study}.c{code}}) and
+ * {@code partition,s3_uri,version_id,last_updated,md5}; the global row, named {@code global} or {@code _global}, then
+ * {@code {study}.c{code}} rows) and
  * turns it into the plan the adapter works to. Columns beyond the fifth are ignored, so a later manifest that adds
  * {@code rows} or {@code excluded} still reads.
  */
 final class AllConceptsManifestReader {
 
     static final String HEADER = "partition,s3_uri,version_id,last_updated,md5";
-    static final String GLOBAL_PARTITION = "global";
+    /** The only names of the global partition; the name an input carries is the name the outputs keep. */
+    static final Set<String> GLOBAL_NAMES = Set.of("global", "_global");
     /** The runner's partition-name rule ({@code PARTITION_NAME_RE} of its lib.sh). */
     static final Pattern RUNNER_NAME = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$");
     static final Pattern CODE_TOKEN = Pattern.compile("[A-Za-z0-9_]+");
@@ -125,14 +127,15 @@ final class AllConceptsManifestReader {
         Set<String> namesLower = new TreeSet<>();
         Map<String, ManifestRow> inScope = new TreeMap<>();
         Map<String, String[]> parsed = new HashMap<>();
+        List<ManifestRow> globals = new ArrayList<>();
         for (ManifestRow r : rows) {
             if (!namesLower.add(r.partition().toLowerCase(Locale.ROOT))) {
                 report.error("DUPLICATE_PARTITION", "partition '" + r.partition() + "' appears twice in the manifest (names are compared "
                         + "without regard to case, as the runner does)", "partition " + r.partition());
                 continue;
             }
-            if (r.partition().equals(GLOBAL_PARTITION)) {
-                plan.global = r;
+            if (GLOBAL_NAMES.contains(r.partition())) {
+                globals.add(r);
                 continue;
             }
             String[] sc = studyAndCode(r.partition());
@@ -147,9 +150,14 @@ final class AllConceptsManifestReader {
             }
             inScope.put(r.partition(), r);
         }
-        if (plan.global == null) {
-            report.error("GLOBAL_ROW_MISSING", "the manifest has no '" + GLOBAL_PARTITION + "' row", "manifest");
+        if (globals.isEmpty()) {
+            report.error("GLOBAL_ROW_MISSING", "no global partition: the global layout requires one row named 'global' or '_global'",
+                    "manifest");
+        } else if (globals.size() > 1) {
+            report.error("TWO_GLOBAL_PARTITIONS", "the manifest lists both 'global' and '_global': it must hold exactly one global "
+                    + "partition", "manifest");
         } else {
+            plan.global = globals.get(0);
             checkRow(plan.global, manifestUri, report);
         }
         for (ManifestRow r : inScope.values()) {
@@ -207,6 +215,11 @@ final class AllConceptsManifestReader {
 
     private static void checkPartitionName(String name, String[] sc, Set<String> codesAllowed, ValidationReport report) {
         String where = "partition " + name;
+        if (GLOBAL_NAMES.stream().anyMatch(name::equalsIgnoreCase)) {
+            report.error("BAD_PARTITION_NAME", "partition name '" + name + "' is a spelling of the global partition; it must be exactly "
+                    + "'global' or '_global'", where);
+            return;
+        }
         if (!RUNNER_NAME.matcher(name).matches() || name.contains("..")) {
             report.error("BAD_PARTITION_NAME", "partition name '" + name + "' is refused by the runner (it must match "
                     + RUNNER_NAME.pattern() + " and hold no '..')", where);

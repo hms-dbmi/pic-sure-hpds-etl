@@ -20,13 +20,18 @@
   "partitions": [
     {
       "name": "phs000000.c1",
-      "rows": 2,
+      "rows": 1,
       "patients": 1
     },
     {
       "name": "phs999999.c1",
-      "rows": 2,
+      "rows": 1,
       "patients": 1
+    },
+    {
+      "name": "global",
+      "rows": 2,
+      "patients": 2
     }
   ],
   "warnings": [

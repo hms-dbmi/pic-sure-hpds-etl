@@ -1,4 +1,5 @@
 {
+  "globals": "global",
   "rows": {
     "input": 18,
     "globalCopies": 0,
@@ -26,7 +27,14 @@
       "name": "phs123456.c1",
       "kind": "study",
       "file": "phs123456.c1-allConcepts.csv",
-      "rows": 9,
+      "rows": 4,
+      "patients": 2
+    },
+    {
+      "name": "global",
+      "kind": "global",
+      "file": "global-allConcepts.csv",
+      "rows": 5,
       "patients": 2
     }
   ]

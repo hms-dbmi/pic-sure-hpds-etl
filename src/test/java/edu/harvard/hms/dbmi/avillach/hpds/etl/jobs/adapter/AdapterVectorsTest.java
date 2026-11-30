@@ -46,7 +46,6 @@ class AdapterVectorsTest {
         Map<String, String> params = new LinkedHashMap<>();
         params.put("manifest", inputs.resolve(manifest).toString());
         params.put("output", out.toString());
-        params.put("global-mode", "split"); // the layout these vectors were written for; AdapterGlobalModesTest runs the others
         params.putAll(extra);
         return AdapterTestSupport.run(job, tmp.resolve("reports-" + out.getFileName()), params);
     }
@@ -67,7 +66,7 @@ class AdapterVectorsTest {
         assertThat(o.exit()).as(o.message()).isZero();
         List<String> expected = Files.readAllLines(v.resolve("expected-partitions.csv"), StandardCharsets.UTF_8).stream().sorted().toList();
         assertThat(AdapterTestSupport.outputRows(out)).isEqualTo(expected);
-        assertThat(AdapterTestSupport.runnerContractProblems(out)).isEmpty();
+        assertThat(AdapterTestSupport.contractProblems(out)).isEmpty();
 
         ObjectNode expectedJson = (ObjectNode) expectedReport(v).deepCopy();
         expectedJson.remove("cases");
@@ -96,7 +95,8 @@ class AdapterVectorsTest {
         Path out = tmp.resolve("o");
         Outcome o = run(vectorDir("v1").resolve("inputs"), "allConcepts_manifest.csv", Map.of("studies", "phs999999"), out);
         assertThat(o.exit()).as(o.message()).isZero();
-        assertThat(AdapterTestSupport.outputRows(out)).isNotEmpty().allMatch(r -> r.startsWith("\"phs999999.c1\","));
+        assertThat(AdapterTestSupport.outputRows(out)).isNotEmpty().allMatch(r -> r.startsWith("\"phs999999.c1\",") || r.startsWith("\"global\","));
+        assertThat(AdapterTestSupport.outputRows(out)).filteredOn(r -> r.startsWith("\"phs999999.c1\",")).allMatch(r -> r.contains("µphs999999µ"));
         // patient 3 is in phs000000 too, but only its phs999999 rows are here: one SUBJ-3 and one SAMP-3 row, not two
         assertThat(AdapterTestSupport.outputRows(out)).filteredOn(r -> r.contains("SUBJ-3")).hasSize(1);
         JsonNode report = AdapterTestSupport.json(out.resolve("report.json"));
@@ -109,7 +109,7 @@ class AdapterVectorsTest {
         // dropped as belonging to the left-out phs000000: all 5 global rows of patient 1, all 4 of patient 2, and patient 3's
         // _consents row and two _studies_consents rows (its id rows stay, merged)
         assertThat(report.at("/droppedDetail/excludedStudy").asInt()).isEqualTo(12);
-        assertThat(AdapterTestSupport.runnerContractProblems(out)).isEmpty();
+        assertThat(AdapterTestSupport.contractProblems(out)).isEmpty();
     }
 
     @Test
@@ -202,12 +202,12 @@ class AdapterVectorsTest {
     void v6_ids_written_once_are_routed_to_the_studies_the_identity_report_lists() throws Exception {
         assertMatchesVector("v6", v6Params());
         Path out = tmp.resolve("v6-out");
-        // a study-A id never lands in the patient's study-B partition
+        // ids written once are in the global partition once, and no study partition holds an id row
         assertThat(AdapterTestSupport.outputRows(out)).filteredOn(r -> r.contains("SAMP-3-A")).hasSize(1)
-                .allMatch(r -> r.startsWith("\"phs000000.c1\","));
+                .allMatch(r -> r.startsWith("\"global\","));
         assertThat(AdapterTestSupport.outputRows(out)).filteredOn(r -> r.contains("SAMP-3-B")).hasSize(1)
-                .allMatch(r -> r.startsWith("\"phs999999.c1\","));
-        assertThat(AdapterTestSupport.outputRows(out)).filteredOn(r -> r.contains("SUBJ-3")).hasSize(2);
+                .allMatch(r -> r.startsWith("\"global\","));
+        assertThat(AdapterTestSupport.outputRows(out)).filteredOn(r -> r.contains("SUBJ-3")).hasSize(1);
         JsonNode report = AdapterTestSupport.json(out.resolve("report.json"));
         JsonNode id = report.get("identityStudies");
         assertThat(id.get("given").asBoolean()).isTrue();

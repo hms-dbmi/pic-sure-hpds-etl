@@ -151,20 +151,13 @@ final class AdapterTestSupport {
     }
 
     /**
-     * The runner's gates on a split output, as Java: {@code stage-inputs.sh} (a non-empty partitions array, a safe
-     * name, kind study, file {@code <name>-allConcepts.csv}, rows &gt; 0, no global kind) and the container check of
-     * {@code flow-lib.sh} (the file's CSV record count equals rows, and so does its count of non-empty lines).
-     * The shell versions run in {@code etl-runners/adapt-allconcepts-csvloader/test/run-tests.sh} on the vendored scripts.
+     * The runner's gates on a split output, as Java: {@code stage-inputs.sh} (a non-empty partitions array, a safe name, file
+     * {@code <name>-allConcepts.csv}, rows &gt; 0, a kind of study or global, a global partition named {@code global} or
+     * {@code _global} and only such a partition of kind global, exactly one of it) and the container check of {@code flow-lib.sh}
+     * (the file's CSV record count equals rows, and so does its count of non-empty lines). The shell versions run in
+     * {@code etl-runners/adapt-allconcepts-csvloader/test/run-tests.sh} on the vendored scripts.
      */
-    static List<String> runnerContractProblems(Path outputDir) throws IOException {
-        return contractProblems(outputDir, false);
-    }
-
-    /**
-     * The same checks, except that a partition of kind {@code global} (named {@code global}, file {@code global-allConcepts.csv}) is
-     * accepted when {@code allowGlobal}; the runner as vendored refuses that kind, so {@link #runnerContractProblems} does too.
-     */
-    static List<String> contractProblems(Path outputDir, boolean allowGlobal) throws IOException {
+    static List<String> contractProblems(Path outputDir) throws IOException {
         List<String> problems = new ArrayList<>();
         JsonNode m = json(outputDir.resolve("split_manifest.json"));
         JsonNode parts = m.get("partitions");
@@ -173,20 +166,25 @@ final class AdapterTestSupport {
         }
         Pattern name = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$");
         java.util.Set<String> lower = new java.util.HashSet<>();
+        int globals = 0;
         for (JsonNode p : parts) {
             String n = p.path("name").asText("");
-            if (!name.matcher(n).matches() || n.contains("..")) {
+            boolean globalName = n.equals("global") || n.equals("_global");
+            if (!globalName && (!name.matcher(n).matches() || n.contains(".."))) {
                 problems.add("bad name " + n);
             }
             if (!lower.add(n.toLowerCase())) {
                 problems.add("duplicate name " + n);
             }
             String kind = p.path("kind").asText();
-            if (!"study".equals(kind) && !(allowGlobal && "global".equals(kind) && n.equals("global"))) {
-                problems.add(n + ": kind is not study");
+            if (!"study".equals(kind) && !"global".equals(kind)) {
+                problems.add(n + ": kind is neither study nor global");
             }
-            if (allowGlobal && n.equals("global") != "global".equals(kind)) {
-                problems.add(n + ": the kind global is for the partition global, and only for it");
+            if (globalName != "global".equals(kind)) {
+                problems.add(n + ": the kind global is for the partition global or _global, and only for it");
+            }
+            if (globalName) {
+                globals++;
             }
             if (!(n + "-allConcepts.csv").equals(p.path("file").asText())) {
                 problems.add(n + ": file name");
@@ -212,6 +210,9 @@ final class AdapterTestSupport {
             if (nonEmpty != records) {
                 problems.add(n + ": " + nonEmpty + " non-empty lines but " + records + " records");
             }
+        }
+        if (globals != 1) {
+            problems.add("exactly one global partition is required, found " + globals);
         }
         for (String field : List.of("job", "runId", "generatedAt", "input", "rows", "rejects", "multiStudyPatients",
                 "consentCodesSeen", "warnings")) {

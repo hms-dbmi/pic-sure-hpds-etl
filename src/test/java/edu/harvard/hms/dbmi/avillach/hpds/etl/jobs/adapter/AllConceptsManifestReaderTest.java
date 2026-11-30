@@ -82,6 +82,36 @@ class AllConceptsManifestReaderTest {
     }
 
     @Test
+    void the_global_row_may_be_named_global_or_underscore_global_and_the_plan_keeps_the_name() throws IOException {
+        for (String name : List.of("global", "_global")) {
+            Plan[] p = new Plan[1];
+            ValidationReport r = plan(manifest("phs000000.c1").replace("global,", name + ","), Set.of(), Set.of(), p);
+            assertThat(r.hasErrors()).as(name).isFalse();
+            assertThat(p[0].global.partition()).isEqualTo(name);
+        }
+    }
+
+    @Test
+    void any_other_spelling_of_the_global_partition_is_refused() throws IOException {
+        for (String bad : List.of("Global", "GLOBAL", "_GLOBAL", "_Global", "__global", "global.c1")) {
+            Plan[] p = new Plan[1];
+            ValidationReport r = plan(manifest("phs000000.c1").replace("global,", bad + ","), Set.of(), Set.of(), p);
+            assertThat(codes(r)).as(bad).contains("GLOBAL_ROW_MISSING");
+        }
+        Plan[] p = new Plan[1];
+        assertThat(codes(plan(manifest("_phs000000.c1"), Set.of(), Set.of(), p))).containsExactly("BAD_PARTITION_NAME");
+        assertThat(codes(plan(manifest("Global"), Set.of(), Set.of(), p))).contains("DUPLICATE_PARTITION");
+        assertThat(codes(plan(manifest("_GLOBAL"), Set.of(), Set.of(), p))).containsExactly("BAD_PARTITION_NAME");
+    }
+
+    @Test
+    void both_global_names_in_one_manifest_are_two_global_partitions() throws IOException {
+        Plan[] p = new Plan[1];
+        String csv = manifest("phs000000.c1") + "_global,s3://b/data/g2.csv,v1,t," + MD5 + "\n";
+        assertThat(codes(plan(csv, Set.of(), Set.of(), p))).containsExactly("TWO_GLOBAL_PARTITIONS");
+    }
+
+    @Test
     void codes_that_are_not_positive_integers_are_refused_unless_allowed() throws IOException {
         Plan[] p = new Plan[1];
         assertThat(codes(plan(manifest("phs000000.c0"), Set.of(), Set.of(), p))).containsExactly("CONSENT_CODE_NOT_ALLOWED");

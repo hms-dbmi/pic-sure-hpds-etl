@@ -9,8 +9,8 @@ import java.util.TreeMap;
 /**
  * Row accounting of one file: every record read ends as written, rejected or dropped, so
  * {@code input + copies == written + rejected + dropped} holds for each file and for the run. {@code copies}
- * counts the extra deliveries of a global row that goes to several partitions (a row routed to n partitions
- * adds n-1 copies and n written).
+ * counts the extra deliveries of a row; the global layout writes every row once, so it stays 0 and is kept for the
+ * report's shape.
  */
 final class Tally {
 
