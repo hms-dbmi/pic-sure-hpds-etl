@@ -10,11 +10,13 @@
 #   <dest-dir>    receives the inputs (created; must be empty)
 #   <stage-json>  receives the record of what was staged (eTags, sizes; schema 2: "split" and "combined", each an object or null)
 # Environment: SPLIT_URI (s3://bucket/prefix/), COMBINED_URI (s3://bucket/key/to/file), PARTITIONS (comma/space separated allow-list
-#              of the split input; empty = every partition), AWS_REGION (us-east-1), STAGE_PARALLEL (downloads at once, 8)
+#              of study partitions of the split input; empty = every partition; the global partition is always staged),
+#              AWS_REGION (us-east-1), STAGE_PARALLEL (downloads at once, 8)
 #
-# Exit codes: 0 staged | 2 an input breaks the contract (global partition, bad name or file, a selected file is missing or empty, the
-# combined object is missing or empty) | 4 AWS or consistency error (a download failed, an object changed while it was read, a size
-# differs) | 5 configuration (bad URI or PARTITIONS, a requested partition is not in the manifest, no input named).
+# Exit codes: 0 staged | 2 an input breaks the contract (a manifest without exactly one global partition or with another layout, bad name or file, a
+# selected file is missing or empty, the combined object is missing or empty) | 4 AWS or consistency error (a download failed, an object
+# changed while it was read, a size differs) | 5 configuration (bad URI or PARTITIONS, a requested partition is not in the manifest, no
+# input named).
 #
 # Provenance: the split manifest's eTag (and version id) is recorded and re-read after the download; the partition files are listed
 # before and after and must not have changed (key, size, eTag), and every downloaded size must match the listing. The combined object
@@ -65,7 +67,7 @@ echo null >"$TMP/combined.json"
 # The split input
 # ===========================================================================================================================
 stage_split() {
-    local BUCKET PREFIX MKEY M_ETAG M_VERSION M_SIZE M_ETAG2 M M_SHAPE globals name kind rows file w size got SELECTED TOTAL MAXB
+    local BUCKET PREFIX MKEY M_ETAG M_VERSION M_SIZE M_ETAG2 M M_SHAPE global_name name kind rows file w size got SELECTED TOTAL MAXB
     BUCKET=$(s3_bucket "$SPLIT_URI")
     PREFIX=$(s3_key "$SPLIT_URI")
     MKEY="${PREFIX}split_manifest.json"
@@ -94,10 +96,11 @@ stage_split() {
         then "every partition needs a string name, kind and file and a numeric rows"
         else "ok" end' "$M")
     [ "$M_SHAPE" = ok ] || fail 2 "split_manifest.json: $M_SHAPE"
-    globals=$(jq -r '[.partitions[] | select(.kind == "global") | .name] | join(",")' "$M")
-    [ -z "$globals" ] || fail 2 "split_manifest.json lists global partition(s) ($globals): split with globals=by-patient"
+    split_manifest_check "$M" || fail 2 "split_manifest.json: $MANIFEST_REASON"
+    global_name=$(global_partition_name "$M")
 
     # --- selection ---------------------------------------------------------------------------------------------------------
+    # PARTITIONS narrows the study partitions; the global partition is always staged
     jq -r '.partitions[] | [.name, .kind, (.rows | tostring), .file] | @tsv' "$M" >"$TMP/all.tsv"
     : >"$TMP/want"
     if [ -n "${PARTITIONS//[[:space:]]/}" ]; then
@@ -107,10 +110,9 @@ stage_split() {
     fi
     : >"$TMP/sel.tsv"
     while IFS=$'\t' read -r name kind rows file; do
-        if [ -s "$TMP/want" ] && ! grep -qxF -- "$name" "$TMP/want"; then continue; fi
-        [ "$kind" = study ] || fail 2 "partition $name has kind '$kind'; only 'study' partitions are loaded"
-        # the name becomes a local file name and an S3 key: the strictest rule (the container applies the loader-specific one)
-        [[ $name =~ $PARTITION_NAME_RE ]] && [[ $name != *..* ]] || fail 2 "partition name '$name' is refused (does not match $PARTITION_NAME_RE or holds '..')"
+        if [ -s "$TMP/want" ] && [ "$kind" != global ] && ! grep -qxF -- "$name" "$TMP/want"; then continue; fi
+        # the name becomes a local file name and an S3 key: the widest rule that is still safe for that (the container applies the loader-specific one)
+        valid_partition_name "$name" 1 || fail 2 "partition name '$name' is refused: $NAME_REASON"
         [ "$file" = "$name-allConcepts.csv" ] || fail 2 "partition $name: file '$file' must be '$name-allConcepts.csv'"
         [ "$rows" -gt 0 ] 2>/dev/null || fail 2 "partition $name: the split manifest lists no rows"
         printf '%s\t%s\n' "$name" "$file" >>"$TMP/sel.tsv"
@@ -118,7 +120,9 @@ stage_split() {
     if [ -s "$TMP/want" ]; then
         cut -f1 "$TMP/sel.tsv" >"$TMP/sel.names"   # never pipe cut into a quiet grep under pipefail: SIGPIPE would count a present name as missing
         while IFS= read -r w; do
-            grep -qxF -- "$w" "$TMP/sel.names" || fail 5 "PARTITIONS names '$w', which is not a partition in split_manifest.json"
+            if ! grep -qxF -- "$w" "$TMP/sel.names"; then
+                fail 5 "PARTITIONS names '$w', which is not a partition in split_manifest.json"
+            fi
         done <"$TMP/want"
     fi
     [ -s "$TMP/sel.tsv" ] || fail 5 "no partitions selected"
@@ -162,10 +166,11 @@ stage_split() {
     jq -R -s 'split("\n") | map(select(length > 0) | split("\t") | {file: .[0], bytes: (.[1] | tonumber), eTag: .[2]})' "$TMP/list1" >"$TMP/files.json"
     jq -n --arg uri "$SPLIT_URI" --arg etag "$M_ETAG" --arg ver "$M_VERSION" --argjson msize "${M_SIZE:-0}" \
         --argjson total "$TOTAL" --argjson max "$MAXB" --argjson n "$SELECTED" \
-        --arg requested "$PARTITIONS" --slurpfile files "$TMP/files.json" --slurpfile split "$M" '
+        --arg requested "$PARTITIONS" --arg gname "$global_name" --slurpfile files "$TMP/files.json" --slurpfile split "$M" '
         {uri: $uri,
          manifest: {eTag: $etag, versionId: (if $ver == "None" or $ver == "" then null else $ver end), bytes: $msize,
                     partitionsInManifest: ($split[0].partitions | length), input: ($split[0].input // null)},
+         globals: "global", globalPartition: $gname,
          requestedPartitions: $requested, selectedPartitions: $n, totalBytes: $total, largestPartitionBytes: $max, files: $files[0]}' \
         >"$TMP/split.json"
     log "staged $SELECTED partition(s); manifest eTag $M_ETAG"
