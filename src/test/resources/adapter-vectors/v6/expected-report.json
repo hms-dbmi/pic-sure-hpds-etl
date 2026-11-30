@@ -1,8 +1,9 @@
 {
+  "globals": "global",
   "rows": {
     "input": 22,
-    "globalCopies": 1,
-    "written": 23,
+    "globalCopies": 0,
+    "written": 22,
     "rejected": 0,
     "dropped": 0,
     "balanced": true
@@ -20,15 +21,22 @@
       "name": "phs000000.c1",
       "kind": "study",
       "file": "phs000000.c1-allConcepts.csv",
-      "rows": 12,
+      "rows": 2,
       "patients": 2
     },
     {
       "name": "phs999999.c1",
       "kind": "study",
       "file": "phs999999.c1-allConcepts.csv",
-      "rows": 11,
+      "rows": 2,
       "patients": 2
+    },
+    {
+      "name": "global",
+      "kind": "global",
+      "file": "global-allConcepts.csv",
+      "rows": 18,
+      "patients": 3
     }
   ],
   "cases": {

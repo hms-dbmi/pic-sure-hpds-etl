@@ -23,16 +23,11 @@ class SplitManifestWriterTest {
     Path tmp;
 
     private Path runV1() throws URISyntaxException {
-        return runV1("split");
-    }
-
-    private Path runV1(String mode) throws URISyntaxException {
         Path inputs = Path.of(getClass().getResource("/adapter-vectors/v1/README.md").toURI()).getParent().resolve("inputs");
-        Path out = tmp.resolve("out-" + mode);
+        Path out = tmp.resolve("out");
         Outcome o = AdapterTestSupport.run(new AdaptAllConceptsForCsvLoaderJob(new IoResolver(null), new S3VersionedObjectSource(null),
-                AdapterTestSupport.JSON), tmp.resolve("reports-" + mode),
-                Map.of("manifest", inputs.resolve("allConcepts_manifest.csv").toString(), "output", out.toString(),
-                        "global-mode", mode));
+                AdapterTestSupport.JSON), tmp.resolve("reports"),
+                Map.of("manifest", inputs.resolve("allConcepts_manifest.csv").toString(), "output", out.toString()));
         assertThat(o.exit()).as(o.message()).isZero();
         return out;
     }
@@ -45,54 +40,33 @@ class SplitManifestWriterTest {
 
     @Test
     void split_manifest_partitions_carry_exactly_what_the_runner_reads() throws Exception {
-        JsonNode m = AdapterTestSupport.json(runV1().resolve(SplitManifestWriter.SPLIT_MANIFEST));
+        Path out = runV1();
+        JsonNode m = AdapterTestSupport.json(out.resolve(SplitManifestWriter.SPLIT_MANIFEST));
         assertThat(names(m)).contains("job", "runId", "generatedAt", "input", "output", "rows", "rejects", "multiStudyPatients",
                 "consentCodesSeen", "warnings", "partitions");
         assertThat(names(m.get("input"))).containsExactly("uri", "versionId", "md5", "rowCount");
         assertThat(names(m.get("rows"))).containsExactly("input", "globalCopies", "written", "rejected", "dropped", "balanced");
-        for (JsonNode p : m.get("partitions")) {
+        assertThat(m.get("globals").asText()).isEqualTo("global");
+        JsonNode partitions = m.get("partitions");
+        assertThat(partitions).hasSize(4);
+        for (JsonNode p : partitions) {
             assertThat(names(p)).containsExactly("name", "kind", "file", "rows", "patients");
-            assertThat(p.get("kind").asText()).isEqualTo("study");
             assertThat(p.get("file").asText()).isEqualTo(p.get("name").asText() + "-allConcepts.csv");
         }
-        assertThat(m.get("partitions").findValues("name")).extracting(JsonNode::asText)
-                .containsExactly("phs000000.c1", "phs000000.c2", "phs999999.c1"); // sorted
-    }
-
-    @Test
-    void both_kinds_of_partition_are_written_with_the_same_fields_and_the_mode_is_named() throws Exception {
-        for (String mode : List.of("both", "global")) {
-            Path out = runV1(mode);
-            JsonNode m = AdapterTestSupport.json(out.resolve(SplitManifestWriter.SPLIT_MANIFEST));
-            assertThat(m.get("globals").asText()).isEqualTo(mode);
-            JsonNode partitions = m.get("partitions");
-            assertThat(partitions).hasSize(4);
-            for (JsonNode p : partitions) {
-                assertThat(names(p)).containsExactly("name", "kind", "file", "rows", "patients");
-                assertThat(p.get("file").asText()).isEqualTo(p.get("name").asText() + "-allConcepts.csv");
-            }
-            assertThat(partitions.findValues("kind")).extracting(JsonNode::asText).containsExactly("study", "study", "study", "global");
-            assertThat(partitions.findValues("name")).extracting(JsonNode::asText)
-                    .containsExactly("phs000000.c1", "phs000000.c2", "phs999999.c1", "global");
-            long total = 0;
-            for (JsonNode p : partitions) {
-                total += p.get("rows").asLong();
-            }
-            assertThat(total).isEqualTo(m.at("/rows/written").asLong());
-            JsonNode r = AdapterTestSupport.json(out.resolve(SplitManifestWriter.REPORT));
-            assertThat(r.get("globals").asText()).isEqualTo(mode);
-            assertThat(r.get("partitions").get(3).get("kind").asText()).isEqualTo("global");
-            assertThat(r.get("partitions").get(3).get("rows")).isEqualTo(partitions.get(3).get("rows"));
-            assertThat(r.get("partitions").get(3).get("patients")).isEqualTo(partitions.get(3).get("patients"));
-            assertThat(r.at("/rows/balanced").asBoolean()).isTrue();
+        assertThat(partitions.findValues("kind")).extracting(JsonNode::asText).containsExactly("study", "study", "study", "global");
+        assertThat(partitions.findValues("name")).extracting(JsonNode::asText)
+                .containsExactly("phs000000.c1", "phs000000.c2", "phs999999.c1", "global"); // sorted, the global partition last
+        long total = 0;
+        for (JsonNode p : partitions) {
+            total += p.get("rows").asLong();
         }
-    }
-
-    @Test
-    void split_writes_only_study_partitions() throws Exception {
-        JsonNode m = AdapterTestSupport.json(runV1("split").resolve(SplitManifestWriter.SPLIT_MANIFEST));
-        assertThat(m.get("globals").asText()).isEqualTo("split");
-        assertThat(m.get("partitions").findValues("kind")).extracting(JsonNode::asText).containsOnly("study");
+        assertThat(total).isEqualTo(m.at("/rows/written").asLong());
+        JsonNode r = AdapterTestSupport.json(out.resolve(SplitManifestWriter.REPORT));
+        assertThat(r.get("globals").asText()).isEqualTo("global");
+        assertThat(r.get("partitions").get(3).get("kind").asText()).isEqualTo("global");
+        assertThat(r.get("partitions").get(3).get("rows")).isEqualTo(partitions.get(3).get("rows"));
+        assertThat(r.get("partitions").get(3).get("patients")).isEqualTo(partitions.get(3).get("patients"));
+        assertThat(r.at("/rows/balanced").asBoolean()).isTrue();
     }
 
     @Test
@@ -110,8 +84,11 @@ class SplitManifestWriterTest {
             JsonNode b = r.get("partitions").get(i);
             assertThat(b.get("rows")).isEqualTo(a.get("rows"));
             assertThat(b.get("patients")).isEqualTo(a.get("patients"));
-            assertThat(b.get("rowsWrittenFromPartition").asLong() + b.get("rowsWrittenFromGlobal").asLong()).isEqualTo(b.get("rows").asLong());
-            assertThat(b.get("balanced").asBoolean()).isTrue();
+            if (b.get("kind").asText().equals("study")) {
+                assertThat(b.get("rowsWrittenFromPartition").asLong()).isEqualTo(b.get("rows").asLong());
+                assertThat(b.has("rowsWrittenFromGlobal")).isFalse();
+                assertThat(b.get("balanced").asBoolean()).isTrue();
+            }
             total += a.get("rows").asLong();
         }
         assertThat(total).isEqualTo(m.at("/rows/written").asLong());

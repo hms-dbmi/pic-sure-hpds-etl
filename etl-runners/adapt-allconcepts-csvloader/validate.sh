@@ -56,7 +56,7 @@ DROPPED=$(m rowsDropped)
 PARTS=$(m partitions)
 
 note "partitions: $PARTS; rows read: $INPUT; written: $WRITTEN; rejected: $REJECTED; dropped: $DROPPED; global copies: $COPIES"
-[[ ! -f "$OWN" ]] || note "global mode: $(jq -r '.globals // "unknown"' "$OWN"); rows in the partition global: $(m rowsInGlobalPartition)"
+note "rows in the global partition: $(m rowsInGlobalPartition)"
 note "consent codes seen: $(jq -c '.metrics.consentCodesSeen // []' "$REPORT"); multi-study patients: $(m multiStudyPatients)"
 
 check "at least one partition was written" test "$PARTS" -gt 0

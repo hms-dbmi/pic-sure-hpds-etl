@@ -91,7 +91,6 @@ class AdaptAllConceptsForCsvLoaderJobTest {
         Map<String, String> params = new LinkedHashMap<>();
         params.put("manifest", MANIFEST);
         params.put("output", out.toString());
-        params.put("global-mode", "split"); // most tests are about the study partitions; the modes have their own tests
         for (int i = 0; i < kv.length; i += 2) {
             params.put(kv[i], kv[i + 1]);
         }
@@ -116,12 +115,12 @@ class AdaptAllConceptsForCsvLoaderJobTest {
 
         assertThat(o.exit()).as(o.message()).isZero();
         assertThat(written.getLast()).isEqualTo("split_manifest.json");
-        assertThat(written).containsExactly("phs000000.c1-allConcepts.csv", "report.json", "split_manifest.json");
-        assertThat(AdapterTestSupport.outputRows(out)).containsExactly(
-                q("phs000000.c1", 1, C, "", "phs000000.c1", ""), q("phs000000.c1", 1, SC0, "", "TRUE", ""),
-                q("phs000000.c1", 1, AGE0, "40", "", ""), q("phs000000.c1", 2, C, "", "phs000000.c1", ""),
+        assertThat(written).containsExactly("phs000000.c1-allConcepts.csv", "global-allConcepts.csv", "report.json", "split_manifest.json");
+        assertThat(AdapterTestSupport.outputRows(out)).containsExactlyInAnyOrder(
+                q("global", 1, C, "", "phs000000.c1", ""), q("global", 1, SC0, "", "TRUE", ""),
+                q("phs000000.c1", 1, AGE0, "40", "", ""), q("global", 2, C, "", "phs000000.c1", ""),
                 q("phs000000.c1", 2, AGE0, "41", "", "")).doesNotHaveDuplicates();
-        assertThat(AdapterTestSupport.runnerContractProblems(out)).isEmpty();
+        assertThat(AdapterTestSupport.contractProblems(out)).isEmpty();
         JsonNode m = AdapterTestSupport.json(out.resolve("split_manifest.json"));
         assertThat(m.at("/input/uri").asText()).isEqualTo(MANIFEST);
         assertThat(m.at("/input/versionId").asText()).isEqualTo("v1");
@@ -165,7 +164,7 @@ class AdaptAllConceptsForCsvLoaderJobTest {
 
         assertThat(o.exit()).as(o.message()).isZero();
         assertThat(AdapterTestSupport.outputRows(out)).hasSize(140);
-        assertThat(AdapterTestSupport.runnerContractProblems(out)).isEmpty();
+        assertThat(AdapterTestSupport.contractProblems(out)).isEmpty();
     }
 
     @Test
@@ -386,7 +385,7 @@ class AdaptAllConceptsForCsvLoaderJobTest {
     }
 
     @Test
-    void patient_level_ids_of_a_multi_study_patient_are_copied_once_to_each_partition() throws IOException {
+    void patient_level_ids_of_a_multi_study_patient_are_written_once_to_the_global_partition() throws IOException {
         String subj = "µ_source_subject_idµ";
         file("global", "global.csv", lines(
                 q(1, C, "", "phs000000.c1", 0), q(1, subj, "", "A", 0),
@@ -398,70 +397,84 @@ class AdaptAllConceptsForCsvLoaderJobTest {
         Outcome o = run();
 
         assertThat(o.exit()).as(o.message()).isZero();
-        assertThat(AdapterTestSupport.outputRows(out)).filteredOn(r -> r.contains(subj)).hasSize(2);
+        assertThat(AdapterTestSupport.outputRows(out)).filteredOn(r -> r.contains(subj)).hasSize(1)
+                .allMatch(r -> r.startsWith("\"global\","));
         JsonNode r = AdapterTestSupport.json(out.resolve("report.json"));
-        assertThat(r.at("/rows/globalCopies").asInt()).isEqualTo(1);
+        assertThat(r.at("/rows/globalCopies").asInt()).isZero();
         assertThat(r.at("/droppedDetail/mergedIdRows").asInt()).isEqualTo(1);    // the one expected repeat (two studies)
         assertThat(r.at("/droppedDetail/duplicateIdRows").asInt()).isEqualTo(1); // the third occurrence
         assertThat(r.at("/rows/balanced").asBoolean()).isTrue();
         assertThat(r.at("/multiStudyPatients").asInt()).isEqualTo(1);
     }
 
-    // ------------------------------------------------------------------------------------------------ global modes
+    // ------------------------------------------------------------------------------------------------ global partition
 
     @Test
-    void by_default_the_global_partition_is_uploaded_after_the_study_partitions_and_before_the_split_manifest() throws IOException {
+    void the_global_partition_is_uploaded_after_the_study_partitions_and_before_the_split_manifest() throws IOException {
         simple();
         Outcome o = AdapterTestSupport.run(job, reports, Map.of("manifest", MANIFEST, "output", out.toString()));
 
         assertThat(o.exit()).as(o.message()).isZero();
         assertThat(written).containsExactly("phs000000.c1-allConcepts.csv", "global-allConcepts.csv", "report.json", "split_manifest.json");
-        assertThat(AdapterTestSupport.contractProblems(out, true)).isEmpty();
-        assertThat(AdapterTestSupport.runnerContractProblems(out)).as("the runner as vendored refuses the kind global").isNotEmpty();
-        assertThat(o.result().getMetrics()).containsEntry("globalMode", "both").containsEntry("rowsInGlobalPartition", 3L)
+        assertThat(AdapterTestSupport.contractProblems(out)).isEmpty();
+        assertThat(o.result().getMetrics()).containsEntry("globals", "global").containsEntry("rowsInGlobalPartition", 3L)
                 .containsEntry("balanced", true);
     }
 
     @Test
-    void with_global_mode_a_study_partition_may_hold_data_rows_only_but_needs_at_least_one() throws IOException {
+    void a_global_row_named_underscore_global_is_kept_under_that_name_in_the_outputs_and_the_rejects() throws IOException {
+        file("_global", "global.csv", lines(q(1, C, "", "phs000000.c1", 0), q(1, SC0, "", "TRUE", 0), q(2, C, "", "phs000000.c1", 0),
+                q(2, "µ_unknownµ", "", "x", 0)));
+        file("phs000000.c1", "c1.csv", lines(q(1, AGE0, "40", "", 0), q(2, AGE0, "41", "", 0)));
+        publishManifest();
+
+        Outcome o = run("max-reject-fraction", "1");
+
+        assertThat(o.exit()).as(o.message()).isZero();
+        assertThat(written).containsExactly("phs000000.c1-allConcepts.csv", "_global-allConcepts.csv", "rejects/_global.csv", "report.json",
+                "split_manifest.json");
+        assertThat(AdapterTestSupport.contractProblems(out)).isEmpty();
+        assertThat(Files.readAllLines(out.resolve("_global-allConcepts.csv"))).hasSize(3);
+        JsonNode m = AdapterTestSupport.json(out.resolve("split_manifest.json"));
+        assertThat(m.at("/partitions/1/name").asText()).isEqualTo("_global");
+        assertThat(m.at("/partitions/1/kind").asText()).isEqualTo("global");
+        assertThat(m.at("/partitions/1/file").asText()).isEqualTo("_global-allConcepts.csv");
+        assertThat(AdapterTestSupport.json(out.resolve("report.json")).at("/rejects/byFile/_global").asInt()).isEqualTo(1);
+    }
+
+    @Test
+    void a_study_partition_may_hold_data_rows_only_but_needs_at_least_one() throws IOException {
         file("global", "global.csv", lines(q(1, C, "", "phs000000.c1", 0), q(2, C, "", "phs999999.c1", 0)));
         file("phs000000.c1", "c1.csv", lines(q(1, AGE0, "40", "", 0)));
         file("phs999999.c1", "d1.csv", lines()); // patient 2 has a consent and no data row
         publishManifest();
 
-        // split and both: the consent row is in the partition, so it is not empty
-        assertThat(run().exit()).isZero();
-        Path both = tmp.resolve("both");
-        assertThat(AdapterTestSupport.run(job, reports, Map.of("manifest", MANIFEST, "output", both.toString(), "global-mode", "both")).exit()).isZero();
-
-        // global: the partition has no data row, which the runner cannot load
-        Path global = tmp.resolve("global");
-        Outcome o = AdapterTestSupport.run(job, reports, Map.of("manifest", MANIFEST, "output", global.toString(), "global-mode", "global"));
+        // the consent row is in the global partition, so the partition has no data row, which the runner cannot load
+        Outcome o = run();
         assertThat(o.exit()).isEqualTo(3);
         assertThat(o.message()).contains("EMPTY_PARTITION: phs999999.c1 ended with 0 data rows");
-        assertThat(Files.exists(global.resolve("split_manifest.json"))).isFalse();
+        assertThat(Files.exists(out.resolve("split_manifest.json"))).isFalse();
     }
 
     @Test
-    void with_global_mode_a_study_partition_with_data_rows_is_fine_without_any_global_row_in_it() throws IOException {
+    void a_study_partition_with_data_rows_holds_no_global_row() throws IOException {
         simple();
-        Path global = tmp.resolve("global");
 
-        Outcome o = AdapterTestSupport.run(job, reports, Map.of("manifest", MANIFEST, "output", global.toString(), "global-mode", "global"));
+        Outcome o = run();
 
         assertThat(o.exit()).as(o.message()).isZero();
-        assertThat(Files.readAllLines(global.resolve("phs000000.c1-allConcepts.csv"))).containsExactly(q(1, AGE0, "40", "", ""), q(2, AGE0, "41", "", ""));
-        assertThat(Files.readAllLines(global.resolve("global-allConcepts.csv"))).hasSize(3);
-        JsonNode m = AdapterTestSupport.json(global.resolve("split_manifest.json"));
+        assertThat(Files.readAllLines(out.resolve("phs000000.c1-allConcepts.csv"))).containsExactly(q(1, AGE0, "40", "", ""), q(2, AGE0, "41", "", ""));
+        assertThat(Files.readAllLines(out.resolve("global-allConcepts.csv"))).hasSize(3);
+        JsonNode m = AdapterTestSupport.json(out.resolve("split_manifest.json"));
         assertThat(m.at("/partitions/0/rows").asInt()).isEqualTo(2);
         assertThat(m.at("/partitions/1/name").asText()).isEqualTo("global");
         assertThat(m.at("/partitions/1/rows").asInt()).isEqualTo(3);
         assertThat(m.at("/rows/globalCopies").asInt()).isZero();
-        assertThat(AdapterTestSupport.json(global.resolve("report.json")).at("/rows/balanced").asBoolean()).isTrue();
+        assertThat(AdapterTestSupport.json(out.resolve("report.json")).at("/rows/balanced").asBoolean()).isTrue();
     }
 
     @Test
-    void in_every_mode_the_rows_balance_with_rejects_drops_and_a_patient_in_two_studies() throws IOException {
+    void the_rows_balance_with_rejects_drops_and_a_patient_in_two_studies() throws IOException {
         file("global", "global.csv", lines(
                 q(1, C, "", "phs000000.c1", 0), q(1, C, "", "phs999999.c1", 0), q(1, SUBJ, "", "SUBJ", 0),
                 q(1, "µ_studies_consentsµphs000000µ", "", "TRUE", 0), q(1, "µ_studies_consentsµphs999999µ", "", "TRUE", 0),
@@ -472,18 +485,15 @@ class AdaptAllConceptsForCsvLoaderJobTest {
         publishManifest();
         identity(idRow(SUBJ, 1, "SUBJ", "phs000000"));
 
-        for (String mode : List.of("split", "global", "both")) {
-            Path o = tmp.resolve(mode);
-            Outcome r = AdapterTestSupport.run(job, reports, Map.of("manifest", MANIFEST, "output", o.toString(), "global-mode", mode,
-                    "identity-studies", IDENTITY, "max-reject-fraction", "1", "foreign-study-rows", "drop", "unmatched-consent-rows", "drop"));
-            assertThat(r.exit()).as(mode + ": " + r.message()).isZero();
-            JsonNode report = AdapterTestSupport.json(o.resolve("report.json"));
-            assertThat(report.at("/rows/balanced").asBoolean()).as(mode).isTrue();
-            assertThat(report.at("/global/balanced").asBoolean()).as(mode).isTrue();
-            assertThat(report.at("/rows/rejected").asInt()).as(mode).isPositive();
-            assertThat(report.at("/rows/dropped").asInt()).as(mode).isPositive();
-            assertThat(AdapterTestSupport.contractProblems(o, !mode.equals("split"))).as(mode).isEmpty();
-        }
+        Outcome r = run("identity-studies", IDENTITY, "max-reject-fraction", "1", "foreign-study-rows", "drop",
+                "unmatched-consent-rows", "drop");
+        assertThat(r.exit()).as(r.message()).isZero();
+        JsonNode report = AdapterTestSupport.json(out.resolve("report.json"));
+        assertThat(report.at("/rows/balanced").asBoolean()).isTrue();
+        assertThat(report.at("/global/balanced").asBoolean()).isTrue();
+        assertThat(report.at("/rows/rejected").asInt()).isPositive();
+        assertThat(report.at("/rows/dropped").asInt()).isPositive();
+        assertThat(AdapterTestSupport.contractProblems(out)).isEmpty();
     }
 
     // ------------------------------------------------------------------------------------------------ identity report
@@ -521,14 +531,14 @@ class AdaptAllConceptsForCsvLoaderJobTest {
         Outcome o = run("identity-studies", IDENTITY);
 
         assertThat(o.exit()).as(o.message()).isZero();
-        assertThat(AdapterTestSupport.outputRows(out)).filteredOn(r -> r.contains("S0")).containsExactly(q("phs000000.c1", 1, SAMP, "", "S0", ""));
-        assertThat(AdapterTestSupport.outputRows(out)).filteredOn(r -> r.contains("S9")).containsExactly(q("phs999999.c1", 1, SAMP, "", "S9", ""));
-        assertThat(AdapterTestSupport.outputRows(out)).filteredOn(r -> r.contains("\"SUBJ\"")).hasSize(2);
+        assertThat(AdapterTestSupport.outputRows(out)).filteredOn(r -> r.contains("S0")).containsExactly(q("global", 1, SAMP, "", "S0", ""));
+        assertThat(AdapterTestSupport.outputRows(out)).filteredOn(r -> r.contains("S9")).containsExactly(q("global", 1, SAMP, "", "S9", ""));
+        assertThat(AdapterTestSupport.outputRows(out)).filteredOn(r -> r.contains("\"SUBJ\"")).hasSize(1);
         // patient 2 is in one study: its id row is in the report, which decides for every patient
-        assertThat(AdapterTestSupport.outputRows(out)).contains(q("phs000000.c1", 2, SUBJ, "", "ONLY0", ""));
+        assertThat(AdapterTestSupport.outputRows(out)).contains(q("global", 2, SUBJ, "", "ONLY0", ""));
         JsonNode r = AdapterTestSupport.json(out.resolve("report.json"));
         assertThat(r.at("/rows/balanced").asBoolean()).isTrue();
-        assertThat(r.at("/rows/globalCopies").asInt()).isEqualTo(1);
+        assertThat(r.at("/rows/globalCopies").asInt()).isZero();
         assertThat(r.at("/identityStudies/versionId").asText()).isEqualTo(version);
         assertThat(r.at("/identityStudies/md5").asText()).isEqualTo(InMemoryVersionedObjectSource.md5(
                 IDENTITY_HEADER + "\n" + String.join("\n", idRow(SAMP, 1, "S0", "phs000000"), idRow(SUBJ, 1, "SUBJ", "phs000000;phs999999"),
@@ -578,7 +588,7 @@ class AdaptAllConceptsForCsvLoaderJobTest {
         Outcome o = run("identity-studies", IDENTITY);
 
         assertThat(o.exit()).as(o.message()).isZero();
-        assertThat(AdapterTestSupport.outputRows(out)).filteredOn(r -> r.contains(SUBJ)).containsExactly(q("phs000000.c1", 1, SUBJ, "", "SUBJ", ""));
+        assertThat(AdapterTestSupport.outputRows(out)).filteredOn(r -> r.contains(SUBJ)).containsExactly(q("global", 1, SUBJ, "", "SUBJ", ""));
         JsonNode r = AdapterTestSupport.json(out.resolve("report.json"));
         assertThat(r.at("/droppedDetail/duplicateIdRows").asInt()).isEqualTo(2);
         assertThat(r.at("/droppedDetail/mergedIdRows").asInt()).isZero();
@@ -601,7 +611,7 @@ class AdaptAllConceptsForCsvLoaderJobTest {
 
         Path again = tmp.resolve("again");
         Outcome one = AdapterTestSupport.run(job, tmp.resolve("reports2"), Map.of("manifest", MANIFEST, "output", again.toString(),
-                "global-mode", "split", "identity-studies", IDENTITY, "studies", "phs000000"));
+                "identity-studies", IDENTITY, "studies", "phs000000"));
         assertThat(one.exit()).as(one.message()).isZero();
         assertThat(AdapterTestSupport.outputRows(again)).noneMatch(x -> x.contains("\"S9\""));
         assertThat(AdapterTestSupport.json(again.resolve("report.json")).at("/droppedDetail/excludedStudy").asInt()).isPositive();
@@ -710,7 +720,7 @@ class AdaptAllConceptsForCsvLoaderJobTest {
         Path again = tmp.resolve("again");
         identity(idRow(subj, 1, "A", "phs000000;phs999999"));
         Outcome with = AdapterTestSupport.run(job, tmp.resolve("reports2"), Map.of("manifest", MANIFEST, "output", again.toString(),
-                "global-mode", "split", "identity-studies", IDENTITY));
+                "identity-studies", IDENTITY));
         assertThat(with.exit()).as(with.message()).isZero();
         assertThat(with.warnings()).noneMatch(w -> w.contains("--identity-studies"));
     }
@@ -761,7 +771,8 @@ class AdaptAllConceptsForCsvLoaderJobTest {
         assertThat(o.exit()).as(o.message()).isZero();
         JsonNode m = AdapterTestSupport.json(out.resolve("split_manifest.json"));
         assertThat(m.at("/partitions/0/patients").asInt()).isEqualTo(2);
-        assertThat(m.at("/partitions/0/rows").asInt()).isEqualTo(4);
+        assertThat(m.at("/partitions/0/rows").asInt()).isEqualTo(2);
+        assertThat(m.at("/partitions/1/rows").asInt()).isEqualTo(2);
     }
 
     @Test
@@ -862,7 +873,7 @@ class AdaptAllConceptsForCsvLoaderJobTest {
     @Test
     void a_failed_upload_removes_what_was_already_written_and_exits_4_with_the_output_empty() throws IOException {
         FlakyIo io = new FlakyIo();
-        io.failUpload = 3; // the partition file and report.json are in place; split_manifest.json fails
+        io.failUpload = 4; // the partition files and report.json are in place; split_manifest.json fails
         job = new AdaptAllConceptsForCsvLoaderJob(io, src, AdapterTestSupport.JSON);
         simple();
 
@@ -871,7 +882,8 @@ class AdaptAllConceptsForCsvLoaderJobTest {
         assertThat(o.exit()).isEqualTo(4);
         assertThat(o.message()).contains("S3 is down");
         assertThat(outputIsEmpty()).isTrue();
-        assertThat(io.deleted).hasSize(3).anyMatch(u -> u.endsWith("phs000000.c1-allConcepts.csv")).anyMatch(u -> u.endsWith("report.json"))
+        assertThat(io.deleted).hasSize(4).anyMatch(u -> u.endsWith("phs000000.c1-allConcepts.csv")).anyMatch(u -> u.endsWith("global-allConcepts.csv"))
+                .anyMatch(u -> u.endsWith("report.json"))
                 .anyMatch(u -> u.endsWith("split_manifest.json"));
         assertThat(AdapterTestSupport.json(reports.resolve("adapt-allconcepts-csvloader-test-run-report.json")).at("/status").asText())
                 .isEqualTo("failed");
@@ -945,7 +957,7 @@ class AdaptAllConceptsForCsvLoaderJobTest {
         Outcome o = run("foreign-study-rows", "drop", "unmatched-consent-rows", "drop", "max-reject-fraction", "0.2");
 
         assertThat(o.exit()).as(o.message()).isEqualTo(ExitCode.SUCCESS_WITH_WARNINGS.code());
-        assertThat(AdapterTestSupport.outputRows(out)).containsExactlyInAnyOrder(q("phs000000.c1", 1, C, "", "phs000000.c1", ""),
+        assertThat(AdapterTestSupport.outputRows(out)).containsExactlyInAnyOrder(q("global", 1, C, "", "phs000000.c1", ""),
                 q("phs000000.c1", 1, AGE0, "40", "", ""), q("phs000000.c1", 1, AGE0B, "44", "", ""));
         JsonNode r = AdapterTestSupport.json(out.resolve("report.json"));
         assertThat(r.at("/rows/balanced").asBoolean()).isTrue();
@@ -967,7 +979,7 @@ class AdaptAllConceptsForCsvLoaderJobTest {
                         + "phs999999.c0 (1)); --unmatched-consent-rows=drop");
         assertThat(rejectRecords(out.resolve("rejects/phs000000.c1.csv"))).hasSize(1).allMatch(l -> l.startsWith("\"EMBEDDED_LINE_BREAK\""));
         assertThat(Files.exists(out.resolve("rejects/global.csv"))).isFalse();
-        assertThat(AdapterTestSupport.runnerContractProblems(out)).isEmpty();
+        assertThat(AdapterTestSupport.contractProblems(out)).isEmpty();
         assertThat(o.result().getMetrics()).containsEntry("rowsDroppedForeignStudy", 3L).containsEntry("rowsDroppedConsentNotInManifest", 3L);
     }
 

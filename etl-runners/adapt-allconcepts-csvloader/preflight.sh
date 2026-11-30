@@ -10,7 +10,6 @@
 #   TF_VAR_identity_studies     required   s3:// URI of global_allconcepts_identity_studies.csv, or the word none (the input's id rows are
 #                                          known to be patient-level: no report is passed, and an id row can reach a study it
 #                                          does not belong to). Empty is refused.
-#   TF_VAR_global_mode          optional   both (default) | split | global; the partition global is one more copy of the global file
 #   TF_VAR_root_volume_size     optional   runner root volume in GiB (default 500, as in variables.tf)
 #   AWS_REGION                  optional   default us-east-1
 #
@@ -22,9 +21,9 @@
 #   - the identity report is given (an s3:// object in a versioned bucket that exists, as the job pins its current version) or
 #     the value is the explicit none; empty is refused
 #   - the runner's root volume can hold the output: the job writes its output once locally before uploading, so
-#     2 x (ContentLength of the in-scope manifest objects, global included) + 10 GiB of headroom (global rows
-#     copied into several partitions, the container image) must fit TF_VAR_root_volume_size GiB; with global_mode both or
-#     global the partition global is one more copy of the global file, so that file's size is added once
+#     2 x (ContentLength of the in-scope manifest objects, global included) + 10 GiB of headroom (the container image)
+#     must fit TF_VAR_root_volume_size GiB; the global partition is written once locally as well, so the global file's size
+#     is added once
 #
 # Exit: 0 clean | 10 clean but with warnings | 1 problems found
 set -uo pipefail
@@ -119,12 +118,7 @@ fi
 # Sums the sizes of the objects the job will read. The manifest is read here only for its s3_uri and version_id
 # columns (simple CSV: quotes are stripped; a comma inside a quoted field is not supported).
 check_disk() {
-    local root_gib="${TF_VAR_root_volume_size:-500}" studies sum=0 n=0 part uri ver size b k study rows gsize=0 mode extra=0
-    mode="$(trim "${TF_VAR_global_mode:-both}")"
-    case "$mode" in
-        split|global|both) ;;
-        *) fail "GLOBAL_MODE must be split, global or both, got: $mode"; return ;;
-    esac
+    local root_gib="${TF_VAR_root_volume_size:-500}" studies sum=0 n=0 part uri ver size b k study rows gsize=0 extra
     studies=",$(trim "${TF_VAR_studies:-}"),"
     studies="${studies// /}"
     if [[ ! "$root_gib" =~ ^[0-9]+$ ]]; then
@@ -140,7 +134,7 @@ check_disk() {
         part="${part//\"/}"
         uri="${uri//\"/}"
         ver="${ver//\"/}"
-        if [[ "$studies" != ",," && "$part" != global ]]; then
+        if [[ "$studies" != ",," && "$part" != global && "$part" != _global ]]; then
             study="${part%.c*}"
             [[ "$studies" == *",$study,"* ]] || continue
         fi
@@ -153,11 +147,11 @@ check_disk() {
         fi
         sum=$((sum + size))
         n=$((n + 1))
-        [[ "$part" != global ]] || gsize=$size
+        [[ "$part" != global && "$part" != _global ]] || gsize=$size
     done <<<"$rows"
-    [[ "$mode" == split ]] || extra=$gsize
+    extra=$gsize
     local need=$((2 * sum + extra + 10 * 1024 * 1024 * 1024)) have=$((root_gib * 1024 * 1024 * 1024)) plus=""
-    [[ "$extra" -eq 0 ]] || plus=" + 1 copy of the global file ($(awk -v b="$extra" 'BEGIN { printf "%.2f", b / 1073741824 }') GiB, global mode $mode)"
+    [[ "$extra" -eq 0 ]] || plus=" + 1 copy of the global file ($(awk -v b="$extra" 'BEGIN { printf "%.2f", b / 1073741824 }') GiB)"
     note "in-scope objects: $n, $(awk -v b="$sum" 'BEGIN { printf "%.2f", b / 1073741824 }') GiB; need 2 x that$plus + 10 GiB = $(awk -v b="$need" 'BEGIN { printf "%.2f", b / 1073741824 }') GiB; root volume: $root_gib GiB"
     check "root volume ($root_gib GiB) holds 2 x the input ($sum bytes)${plus} + 10 GiB" test "$need" -le "$have"
 }
