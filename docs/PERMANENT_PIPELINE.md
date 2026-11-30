@@ -640,7 +640,7 @@ re-merge leaves the previous MERGED version behind as a noncurrent S3 version; s
 
 Writes **`{DATA_ROOT}/allConcepts_manifest.csv`**, the file handed to production ingestion:
 
-1. Always first, a row with partition `global` for the current version of
+1. Always first, a row with partition `_global` for the current version of
    `global_AllConcepts.csv` from Stage 6 (`ALL_CONCEPTS_OUTPUT`).
 2. Then one row per consent group of every study marked ready in `MANAGED_INPUTS`, sorted by
    study, then consent in code order (`c2` before `c10`). Managed inputs name only studies; a
@@ -648,7 +648,7 @@ Writes **`{DATA_ROOT}/allConcepts_manifest.csv`**, the file handed to production
 
 | Column | Value |
 |--------|-------|
-| `partition` | `{study_id}.{consent}` from the study and its consent folder (`phs000001` / `c1` → `phs000001.c1`), or `global` |
+| `partition` | `{study_id}.{consent}` from the study and its consent folder (`phs000001` / `c1` → `phs000001.c1`), or `_global` |
 | `s3_uri` | the MERGED file, or `global_AllConcepts.csv` |
 | `version_id` | the file's S3 version id; later runs overwrite the key, so this pins the exact data described |
 | `last_updated` | that version's S3 `LastModified` (ISO-8601 UTC) |

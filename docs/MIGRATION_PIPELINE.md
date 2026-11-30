@@ -580,7 +580,7 @@ the bucket must be versioned), and skips the rest. Folders are merged
 Verifies that every ready consent group's MERGED file is the merge of exactly its current source
 files, and that `global_AllConcepts.csv` under `ALL_CONCEPTS_OUTPUT` exists. Then it writes the
 versioned `allConcepts_manifest.csv` at the root of `MERGE_ALLCONCEPTS_INPUT` (blank =
-`DATA_ROOT`): `partition, s3_uri, version_id, last_updated, md5`, with a `global` row for the
+`DATA_ROOT`): `partition, s3_uri, version_id, last_updated, md5`, with a `_global` row for the
 global file first and `{study_id}.c{code}` (e.g. `phs000001.c1`) for each consent group. If any check fails, no manifest is written and the build fails. See
 [`PERMANENT_PIPELINE.md`](PERMANENT_PIPELINE.md#stage-10-allconcepts-manifest).
 
