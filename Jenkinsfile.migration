@@ -5,6 +5,14 @@
 // /Jenkinsfile so that scheduling, retention, notification, and the decision to delete
 // stay independent between the two.
 //
+// The last stage, QA pipeline counts (etl-runners/qa-pipeline-counts/, a PERMANENT job that stays),
+// compares every ready study's counts per consent group -- the DB, and this run's
+// participants-migration, split and migration-report counts -- with its dbGaP summary; findings make
+// the build UNSTABLE, and its counts go in the build description. The stage before it backs up the
+// participant DB and stops the runner pool. A run stopped only by per-study split failures
+// (CONTINUE_ON_STUDY_FAILURE) runs QA from post, after the backup. The backup and QA come from
+// etl-runners/common/orchestrator.groovy, shared with /Jenkinsfile.
+//
 // When the migration is complete, delete:
 //   - this file
 //   - etl-runners/participants-migration/                (runner, Terraform, validation)
@@ -21,8 +29,9 @@
 //
 // The participant database is a long-lived PostgreSQL 16 container on the Jenkins host.
 // 'Start participant DB' makes sure it is up (see OVERWRITE_DB, DB_RESTORE_FROM and
-// IF_LAST_RUN_FAILED) after the tests, and post { always } backs it up to S3 -- as the latest
-// clean backup only when this build succeeded. It is never torn down. See
+// IF_LAST_RUN_FAILED) after the tests, and 'Back up participant DB' backs it up to S3 before QA --
+// as the latest clean backup only when this build succeeded; post { always } does instead when the
+// build stopped earlier. It is never torn down. See
 // docs/PARTICIPANT_DB.md.
 //
 // Build and test run here once, as the gate for the whole run. Downstream jobs are invoked with
@@ -45,6 +54,9 @@
 // Exit codes the stages gate on (see ExitCode.java):
 //   0 success | 1 unknown | 2 validation | 3 data | 4 infrastructure | 5 config
 // =============================================================================
+
+// The loaded etl-runners/common/orchestrator.groovy, for the backup and QA (loaded on first use).
+ORCH = null
 
 pipeline {
     agent any
@@ -106,11 +118,15 @@ pipeline {
         string(name: 'MERGE_ALLCONCEPTS_INPUT', defaultValue: '',
                description: 'S3 prefix to scan for {study_id}/allConcepts/c{code}/ folders to merge. Blank defaults to DATA_ROOT.')
         string(name: 'ALLCONCEPTS_MANIFEST_JOB', defaultValue: 'generate-allconcepts-manifest',
-               description: 'Jenkins job that writes the versioned allConcepts_manifest.csv at DATA_ROOT (last stage)')
+               description: 'Jenkins job that writes the versioned allConcepts_manifest.csv at DATA_ROOT')
         string(name: 'DB_START_JOB', defaultValue: 'participant-db-start',
                description: 'Jenkins job that runs etl-runners/participant-db/Jenkinsfile.start')
         string(name: 'DB_BACKUP_JOB', defaultValue: 'participant-db-backup',
-               description: 'Jenkins job that runs etl-runners/participant-db/Jenkinsfile.backup (end of every run)')
+               description: 'Jenkins job that runs etl-runners/participant-db/Jenkinsfile.backup (end of every run, before QA)')
+        string(name: 'QA_PIPELINE_COUNTS_JOB', defaultValue: 'qa-pipeline-counts',
+               description: 'Jenkins job that runs etl-runners/qa-pipeline-counts/Jenkinsfile as the last stage: every ready study\'s counts per consent group vs its dbGaP summary. Its runner needs HTTPS egress to www.ncbi.nlm.nih.gov when QA_FETCH_MISSING_SUMMARIES is checked. Blank skips it.')
+        booleanParam(name: 'QA_FETCH_MISSING_SUMMARIES', defaultValue: true,
+               description: 'QA pipeline counts: fetch each summary missing under DATA_ROOT from dbGaP\'s API (and cache it under {study}/qa/). Unchecked, a study with no summary file fails QA (SUMMARY_MISSING) and dbGaP is not asked.')
         booleanParam(name: 'OVERWRITE_DB', defaultValue: false,
                description: 'Replace the participant database before this run with DB_RESTORE_FROM (blank = the latest clean backup), whether or not one is up. A running database is saved to participant_db_pre_overwrite.tar first.')
         string(name: 'DB_RESTORE_FROM', defaultValue: '',
@@ -181,8 +197,9 @@ pipeline {
                 sh 'make -C etl-runners/participant-db test'
                 // The Split AllConcepts stage scripts (stubbed aws).
                 sh 'make -C etl-runners/split-allconcepts test'
-                // The migration report's script.
+                // The migration report, and the QA pipeline counts runner's scripts.
                 sh 'make -C etl-runners/migration-report test'
+                sh 'make -C etl-runners/qa-pipeline-counts test'
             }
             post {
                 always {
@@ -441,7 +458,7 @@ pipeline {
         }
 
         stage('AllConcepts manifest') {
-            // Last stage: verifies the global AllConcepts file (ALL_CONCEPTS_OUTPUT) and every ready
+            // Verifies the global AllConcepts file (ALL_CONCEPTS_OUTPUT) and every ready
             // consent group's MERGED file, and publishes the versioned
             // {DATA_ROOT}/allConcepts_manifest.csv for production ingestion. Writes nothing (and fails
             // the build) if any of them is missing or stale, so ingestion never gets a bad manifest.
@@ -482,6 +499,35 @@ pipeline {
                 }
             }
         }
+
+        stage('Back up participant DB') {
+            // Before QA, inside the pipeline's 72 h timeout but ahead of QA's hours (waiting out a
+            // dbGaP outage), so they never delay the backup or cut it short; the runner pool is not
+            // left up for them either. The run is complete, so a SUCCESS or UNSTABLE one is promoted to
+            // the latest clean backup. post { always } does both instead when the build stops earlier.
+            when { expression { !params.PREFLIGHT_ONLY } }
+            steps {
+                script {
+                    stopRunnerPool()
+                    orch().backupParticipantDbOnce(params.DB_BACKUP_JOB, params.ENV)
+                }
+            }
+        }
+
+        stage('QA pipeline counts') {
+            // Last stage: every ready study's counts per consent group -- the DB, and this run's
+            // participants-migration, split and migration-report counts -- against its dbGaP summary.
+            // Only reads the DB. Findings, and QA not finishing (QA_TIMEOUT_HOURS: two runner attempts
+            // of up to 7 h each, plus provisioning), make the build UNSTABLE, never FAILED.
+            when { expression { !params.PREFLIGHT_ONLY && params.QA_PIPELINE_COUNTS_JOB?.trim() } }
+            steps {
+                script {
+                    orch().runQaStage(params.QA_PIPELINE_COUNTS_JOB.trim(), 'migration') {
+                        writeMigrationReport()
+                    }
+                }
+            }
+        }
     }
 
     post {
@@ -489,8 +535,25 @@ pipeline {
             script {
                 // First: a failed backup fails the build loudly, and the report must exist regardless.
                 writeMigrationReport()
-                backupParticipantDb(params.DB_BACKUP_JOB, params.ENV)
                 stopRunnerPool()
+                // Unless the 'Back up participant DB' stage took it (the build stopped earlier).
+                try {
+                    orch().backupParticipantDbOnce(params.DB_BACKUP_JOB, params.ENV)
+                } catch (err) {
+                    currentBuild.result = 'FAILURE'
+                    echo "ERROR: the participant DB backup did not finish (${err}). Re-run ${params.DB_BACKUP_JOB} before the next pipeline run."
+                }
+                // A run stopped only by per-study split failures never reached the QA stage: QA still
+                // checks every study (orch().qaSkipReason() says when it does not), after the backup.
+                if (env.QA_RAN != 'true' && params.QA_PIPELINE_COUNTS_JOB?.trim()) {
+                    try {
+                        orch().runQaStage(params.QA_PIPELINE_COUNTS_JOB.trim(), 'migration') {
+                            writeMigrationReport()
+                        }
+                    } catch (err) {
+                        echo "WARNING: QA pipeline counts did not run (${err}); run ${params.QA_PIPELINE_COUNTS_JOB} on its own."
+                    }
+                }
                 removeRunnerImage()
             }
             archiveArtifacts artifacts: 'downstream-artifacts/**', allowEmptyArchive: true
@@ -538,33 +601,6 @@ def writeMigrationReport() {
         } else if (rc != 0) {
             echo "WARNING: the migration report was written (downstream-artifacts/migration-report/) but not uploaded to ${dest}."
         }
-    }
-}
-
-// Dumps the participant DB to S3 at the end of the run, if this build's start succeeded. The
-// database stays up. A SUCCESS or UNSTABLE build overwrites participant_db.tar, the latest clean
-// backup; a failed or aborted one writes participant_db_not_promoted.tar instead and marks the live
-// database as holding a failed run (the next start acts on IF_LAST_RUN_FAILED). A failed backup
-// fails the build loudly: this run's writes then exist only in the live database.
-def backupParticipantDb(String backupJob, String envName) {
-    if (env.DB_STARTED != 'true') {
-        return
-    }
-    boolean promote = currentBuild.currentResult in ['SUCCESS', 'UNSTABLE']
-    echo "Backing up the participant database (promote: ${promote})"
-    def downstream = build(
-        job: backupJob,
-        wait: true,
-        propagate: false,
-        parameters: [
-            booleanParam(name: 'PROMOTE_BACKUP', value: promote),
-            string(name: 'ENV', value: envName),
-        ])
-    if (downstream.result != 'SUCCESS') {
-        currentBuild.result = 'FAILURE'
-        echo "ERROR: ${backupJob} #${downstream.number} ended ${downstream.result}${failureDetail(downstream)}: this run's writes are in the " +
-             "live participant database but in no verified backup. Re-run ${backupJob} " +
-             "(PROMOTE_BACKUP=${promote}) before the next pipeline run."
     }
 }
 
@@ -1183,7 +1219,19 @@ def runSplitAllConcepts() {
         unstable("Split AllConcepts completed with warnings; see ${reportMd} (archived on this build).")
     } else if (reportRc != 0) {
         def summary = reportRc == 1 ? sh(returnStdout: true, script: "jq -r '.errorMessage // empty' 'downstream-artifacts/split-allconcepts-report-${runBase}.json' 2>/dev/null || true").trim() : ''
+        if (summary && params.CONTINUE_ON_STUDY_FAILURE) {
+            // Every other study ran: QA pipeline counts still checks the run (orch().qaSkipReason()).
+            env.FAILED_ONLY_FOR_STUDIES = 'true'
+        }
         error("Split AllConcepts failed: ${summary ?: "the report could not be written (split-report.sh exit ${reportRc})"}. " +
               "Each failed study's reason, logs and re-run setting are in ${reportMd} (archived on this build).")
     }
+}
+
+// The loaded etl-runners/common/orchestrator.groovy (loaded on first use).
+def orch() {
+    if (ORCH == null) {
+        ORCH = load 'etl-runners/common/orchestrator.groovy'
+    }
+    return ORCH
 }
