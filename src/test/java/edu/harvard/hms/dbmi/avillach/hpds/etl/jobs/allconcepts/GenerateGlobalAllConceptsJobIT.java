@@ -123,6 +123,8 @@ class GenerateGlobalAllConceptsJobIT extends AbstractIntegrationTest {
 
         assertThat(result.getExitCode()).isEqualTo(ExitCode.SUCCESS);
         assertThat(lines(out.resolve(GenerateGlobalAllConceptsJob.OUTPUT_FILENAME))).containsExactlyInAnyOrder(
+                row(1, "µ_studies_consentsµ", "TRUE"),
+                row(2, "µ_studies_consentsµ", "TRUE"),
                 row(1, "µ_consentsµ", "phs000904.c1"),
                 row(2, "µ_consentsµ", "phs000904.c2"),
                 row(1, "µ_studies_consentsµphs000904µ", "TRUE"),
@@ -134,7 +136,8 @@ class GenerateGlobalAllConceptsJobIT extends AbstractIntegrationTest {
                 row(2, "µ_source_subject_idµ", "SUBJ2"),
                 row(1, "µ_source_sample_idµ", "SAMP1"));
         assertThat(result.getMetrics())
-                .containsEntry("totalRows", 10L)
+                .containsEntry("totalRows", 12L)
+                .containsEntry("participants", 2L)
                 .containsEntry("rowsPerStudy", Map.of("phs000904", 6L))
                 .containsEntry("subjectIdRows", 3L)
                 .containsEntry("sampleIdRows", 1L);
@@ -153,6 +156,9 @@ class GenerateGlobalAllConceptsJobIT extends AbstractIntegrationTest {
         assertThat(result.getExitCode()).isEqualTo(ExitCode.SUCCESS_WITH_WARNINGS);
         assertThat(lines(out)).filteredOn(l -> l.contains("µ_studies_consentsµ"))
                 .containsExactlyInAnyOrder(
+                        row(1, "µ_studies_consentsµ", "TRUE"),
+                        row(2, "µ_studies_consentsµ", "TRUE"),
+                        row(3, "µ_studies_consentsµ", "TRUE"),
                         row(1, "µ_studies_consentsµphs000904µ", "TRUE"),
                         row(2, "µ_studies_consentsµphs000904µ", "TRUE"),
                         row(3, "µ_studies_consentsµphs000904µ", "TRUE"),
@@ -195,8 +201,12 @@ class GenerateGlobalAllConceptsJobIT extends AbstractIntegrationTest {
         assertThat(rows).filteredOn(l -> l.contains("µ_consentsµ")).containsExactlyInAnyOrder(
                 row(1, "µ_consentsµ", "phs000902.c1"), row(2, "µ_consentsµ", "phs000902.c1"),
                 row(1, "µ_consentsµ", "phs000903.c2"));
+        // The root is per participant, not per study: once for participant 1 though it is in both.
+        assertThat(rows).filteredOn(l -> l.contains("\"µ_studies_consentsµ\"")).containsExactlyInAnyOrder(
+                row(1, "µ_studies_consentsµ", "TRUE"), row(2, "µ_studies_consentsµ", "TRUE"));
 
         assertThat(result.getMetrics())
+                .containsEntry("participants", 2L)
                 .containsEntry("subjectIdRows", 2L)
                 .containsEntry("subjectIdsByStudyCount", Map.of("1", 1L, "2", 1L))
                 .containsEntry("sharedSubjectIdStudySets", Map.of("phs000902+phs000903", 1L))
@@ -279,6 +289,7 @@ class GenerateGlobalAllConceptsJobIT extends AbstractIntegrationTest {
 
         assertThat(result.getExitCode()).isEqualTo(ExitCode.SUCCESS);
         assertThat(lines(out)).containsExactlyInAnyOrder(
+                row(1, "µ_studies_consentsµ", "TRUE"),
                 row(1, "µ_consentsµ", "phs000001.c1"),
                 row(1, "µ_studies_consentsµphs000001µ", "TRUE"),
                 row(1, "µ_studies_consentsµphs000001µGRUµ", "TRUE"),
@@ -337,7 +348,7 @@ class GenerateGlobalAllConceptsJobIT extends AbstractIntegrationTest {
         assertThat(run(first).getExitCode()).isEqualTo(ExitCode.SUCCESS);
         assertThat(run(second).getExitCode()).isEqualTo(ExitCode.SUCCESS);
 
-        assertThat(lines(second)).containsExactlyInAnyOrderElementsOf(lines(first)).hasSize(4);
+        assertThat(lines(second)).containsExactlyInAnyOrderElementsOf(lines(first)).hasSize(5);
     }
 
     @Test
@@ -354,6 +365,7 @@ class GenerateGlobalAllConceptsJobIT extends AbstractIntegrationTest {
         try (InputStream in = io.openInput("s3://" + BUCKET + "/global/" + GenerateGlobalAllConceptsJob.OUTPUT_FILENAME)) {
             assertThat(Arrays.asList(new String(in.readAllBytes(), StandardCharsets.UTF_8).split("\n")))
                     .containsExactlyInAnyOrder(
+                            row(1, "µ_studies_consentsµ", "TRUE"),
                             row(1, "µ_consentsµ", "phs000001.c1"),
                             row(1, "µ_studies_consentsµphs000001µ", "TRUE"),
                             row(1, "µ_studies_consentsµphs000001µGRUµ", "TRUE"));

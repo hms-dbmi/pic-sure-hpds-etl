@@ -352,6 +352,9 @@ the input has no `dbgap_sample_id` column), `countsByConsentGroup`.
 Read managed inputs ─▶ filter to ready studies
         │
         ▼
+Every participant indexed ─▶ one root _studies_consents row (value TRUE)
+        │
+        ▼
 For each ready study:
   ├─ Query consents        ─▶ build _consents concept rows
   │                           (consent group membership per patient)
@@ -380,8 +383,10 @@ A single `global_AllConcepts.csv` containing concept rows for consent, subject, 
 study metadata across all ready studies.
 
 One participant (one dbGaP subject, one `hpds_id`) can be in several studies, typically a parent
-study and its TOPMed study, and a sample can be loaded by more than one of them. `_consents` and
-`_studies_consents` are per study, so such a participant has a row per study. `_source_subject_id`
+study and its TOPMed study, and a sample can be loaded by more than one of them. Every participant
+(anyone with a consent in a ready study, or a subject or sample id row) has exactly one root
+`\_studies_consents\` row with value `TRUE`. `_consents` and the `_studies_consents` study paths
+below the root are per study, so such a participant has a row per study. `_source_subject_id`
 and `_source_sample_id` are not, so each `(hpds_id, id)` row is written **once**, and the job
 reports how many studies each applies to:
 
@@ -390,7 +395,8 @@ reports how many studies each applies to:
 - Metrics `subjectIdRows` / `sampleIdRows`, `subjectIdsByStudyCount` / `sampleIdsByStudyCount`
   (number of studies → rows, e.g. `{"1": 9500, "2": 500}`), and `sharedSubjectIdStudySets` /
   `sharedSampleIdStudySets` (for shared rows, the studies joined with `+` → rows; the 50 most common).
-  `rowsPerStudy` counts only a study's own `_consents` and `_studies_consents` rows.
+  `rowsPerStudy` counts only a study's own `_consents` and `_studies_consents` study-path rows;
+  `participants` counts the root `_studies_consents` rows.
 - Info issues `SHARED_SUBJECT_IDS` / `SHARED_SAMPLE_IDS` when any row applies to more than one study.
   Sharing is expected, so it is not a warning.
 

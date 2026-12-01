@@ -38,7 +38,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * ready studies. The participant DB builds and formats every row (see
  * {@link GlobalAllConceptsRepository}), streamed straight to the output; row order is not meaningful.
  *
- * <p>{@code _consents} and {@code _studies_consents} are per study. {@code _source_subject_id} and
+ * <p>Every participant has one root {@code _studies_consents} row, value {@code TRUE}. Below it,
+ * {@code _consents} and the {@code _studies_consents} study paths are per study. {@code _source_subject_id} and
  * {@code _source_sample_id} are not: one participant (one dbGaP subject, one HPDS id) can be in
  * several studies, and a sample can be loaded by more than one of them, so each
  * {@code (hpds_id, value)} is written once, and {@value #IDENTITY_STUDIES_REPORT} records, for every
@@ -133,20 +134,21 @@ public class GenerateGlobalAllConceptsJob extends AbstractJob<GenerateGlobalAllC
                 }
             }
 
+            long participants = session.participantCount();
             IdentitySummary subjects = summary(session.identityCounts(ConceptPaths.SOURCE_SUBJECT_ID,
                     STUDY_SETS_REPORTED));
             IdentitySummary samples = summary(session.identityCounts(ConceptPaths.SOURCE_SAMPLE_ID,
                     STUDY_SETS_REPORTED));
-            log.info("{} ready study/studies, {} with consents; {} subject id row(s) ({} in more than one study) "
-                            + "and {} sample id row(s) ({} in more than one study)", readyStudies.size(),
-                    stats.size(), subjects.rows(), subjects.shared(), samples.rows(), samples.shared());
+            log.info("{} ready study/studies, {} with consents; {} participant(s); {} subject id row(s) ({} in "
+                            + "more than one study) and {} sample id row(s) ({} in more than one study)",
+                    readyStudies.size(), stats.size(), participants, subjects.rows(), subjects.shared(), samples.rows(), samples.shared());
             writeIdentityStudiesReport(ctx, session);
 
             if (stats.isEmpty()) {
                 if (ctx.getBoolean("allow-empty", false)) {
                     log.warn("No concept rows generated across {} ready studies, but --allow-empty is set; "
                             + "skipping output", readyStudies.size());
-                    return new Output(readyStudies.size(), 0, rowsPerStudy, subjects, samples,
+                    return new Output(readyStudies.size(), 0, participants, rowsPerStudy, subjects, samples,
                             emptyAbbreviationCounts, skippedNoConsents, outputUri);
                 }
                 throw new DataException("No concept rows were generated across " + readyStudies.size()
@@ -157,7 +159,7 @@ public class GenerateGlobalAllConceptsJob extends AbstractJob<GenerateGlobalAllC
             io.writeOutput(outputUri, out -> written.set(session.copyConcepts(out)));
             log.info("Wrote {} rows to {}", written.get(), outputUri);
 
-            return new Output(readyStudies.size(), written.get(), rowsPerStudy, subjects, samples,
+            return new Output(readyStudies.size(), written.get(), participants, rowsPerStudy, subjects, samples,
                     emptyAbbreviationCounts, skippedNoConsents, outputUri);
         }
     }
@@ -253,6 +255,7 @@ public class GenerateGlobalAllConceptsJob extends AbstractJob<GenerateGlobalAllC
     protected void report(Output output, JobResult.Builder builder) {
         builder.metric("studiesProcessed", output.studiesProcessed())
                 .metric("totalRows", output.totalRows())
+                .metric("participants", output.participants())
                 .metric("rowsPerStudy", output.rowsPerStudy())
                 .metric("subjectIdRows", output.subjects().rows())
                 .metric("subjectIdsByStudyCount", output.subjects().rowsByStudyCount())
@@ -268,6 +271,8 @@ public class GenerateGlobalAllConceptsJob extends AbstractJob<GenerateGlobalAllC
     public record Output(
             int studiesProcessed,
             long totalRows,
+            /** Participants indexed, each with one root {@code _studies_consents} row. */
+            long participants,
             /** Per study, its {@code _consents} and {@code _studies_consents} rows: the rows only it has. */
             Map<String, Long> rowsPerStudy,
             /** {@code _source_subject_id}: written once per row across all studies. */
