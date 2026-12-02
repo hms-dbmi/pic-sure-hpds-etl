@@ -39,6 +39,8 @@ import java.util.TreeMap;
  * <ul>
  *   <li>{@code _consents} with text {@code S.cN} and no number: kept when {@code S.cN} is an in-scope partition of the manifest;</li>
  *   <li>{@code _studies_consents\S\...}: kept when the patient holds a partition of study S;</li>
+ *   <li>{@code _studies_consents} alone (the root row): kept when the patient holds a partition in scope; a patient with no
+ *       consent is dropped (counted), one whose consents are all in studies {@code --studies} left out is dropped too;</li>
  *   <li>{@code _source_subject_id}, {@code _source_sample_id}: with the generator's identity report
  *       ({@code --identity-studies}) the report is authoritative for every id row, of a patient in one study as of one in
  *       several: the row is kept when the patient holds a partition of one of the studies the report lists for it. A listed row
@@ -86,7 +88,7 @@ final class AdaptationEngine {
     private static final int MAX_OPEN_FILES = 64;
     private static final int EXAMPLES = 10;
 
-    private enum Kind { CONSENTS, STUDIES_CONSENTS, IDS, NON_CANONICAL, UNKNOWN }
+    private enum Kind { CONSENTS, STUDIES_CONSENTS, STUDIES_CONSENTS_ROOT, IDS, NON_CANONICAL, UNKNOWN }
 
     private interface Handler {
         void handle(CsvRecordReader.Record rec, boolean first) throws IOException;
@@ -123,6 +125,8 @@ final class AdaptationEngine {
     long idRowsCopiedWithoutReport;
     /** Every id row written to the global partition without an identity report, those of single-study patients included. */
     long idRowsWrittenWithoutReport;
+    /** Root {@code _studies_consents} rows written to the global partition. */
+    long studiesConsentsRootRows;
     /** Rows written to the global partition (named {@link #globalName()}). */
     long globalPartitionRows;
 
@@ -263,6 +267,8 @@ final class AdaptationEngine {
             switch (head) {
                 case "_consents":
                     return Kind.CONSENTS;
+                case "_studies_consents":
+                    return Kind.STUDIES_CONSENTS_ROOT;
                 case "_source_subject_id":
                 case "_source_sample_id":
                     return Kind.IDS;
@@ -332,6 +338,17 @@ final class AdaptationEngine {
                     } else {
                         deliver();
                     }
+                }
+            }
+            case STUDIES_CONSENTS_ROOT -> {
+                int[] all = index.partitionsOf(patient);
+                if (all == null) {
+                    global.noConsent++;
+                } else if (inScope(all).length == 0) {
+                    global.excludedStudy++; // the patient's consents are all in studies --studies left out
+                } else {
+                    deliver();
+                    studiesConsentsRootRows++;
                 }
             }
             case IDS -> routeIdRow(rec, patient);

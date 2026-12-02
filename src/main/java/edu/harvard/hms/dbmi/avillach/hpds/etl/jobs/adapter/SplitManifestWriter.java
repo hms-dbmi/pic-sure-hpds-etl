@@ -138,6 +138,7 @@ final class SplitManifestWriter {
         gp.put("written", true);
         gp.put("rows", e.globalPartitionRows);
         gp.put("patients", e.patientsOfGlobalPartition());
+        gp.put("studiesConsentsRootRows", e.studiesConsentsRootRows);
         m.put("globalPartition", gp);
         return m;
     }
