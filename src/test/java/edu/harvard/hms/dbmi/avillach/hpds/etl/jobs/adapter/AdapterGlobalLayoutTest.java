@@ -325,7 +325,8 @@ class AdapterGlobalLayoutTest {
                 .containsExactly("\"3\",\"µ_studies_consentsµ\",\"\",\"TRUE\",\"\"");
         JsonNode report = AdapterTestSupport.json(out.resolve("report.json"));
         assertThat(report.at("/globalPartition/studiesConsentsRootRows").asInt()).isEqualTo(1);
-        assertThat(report.at("/droppedDetail/excludedStudy").asInt()).isGreaterThanOrEqualTo(1);
+        assertThat(report.at("/droppedDetail/excludedStudy").asInt()).isEqualTo(2);
+        assertThat(report.at("/droppedDetail/globalNoConsent").asInt()).isEqualTo(1);
         assertThat(report.at("/rows/balanced").asBoolean()).isTrue();
     }
 
