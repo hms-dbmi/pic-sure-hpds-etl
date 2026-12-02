@@ -20,7 +20,7 @@ preflight:
 
 # Post-run assertions over the reports fetched by `make fetch-reports`.
 validate:
-	@./validate.sh $(REPORTS_DIR) "$(TF_VAR_run_id)"
+	@./validate.sh "$(REPORTS_DIR)" "$(TF_VAR_run_id)"
 
 # The Split AllConcepts stage scripts (plan-studies, run-pooled-study, record-study-result,
 # split-report) against a stubbed aws CLI; no AWS access needed.

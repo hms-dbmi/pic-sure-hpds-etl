@@ -23,4 +23,4 @@ preflight:
 
 # Post-run assertions over the report fetched by `make fetch-reports`.
 validate:
-	@./validate.sh $(REPORTS_DIR) "$(TF_VAR_run_id)"
+	@./validate.sh "$(REPORTS_DIR)" "$(TF_VAR_run_id)"

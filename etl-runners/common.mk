@@ -16,8 +16,10 @@ SHELL := /bin/bash
 .SHELLFLAGS := -eu -o pipefail -c
 .DEFAULT_GOAL := help
 
-REPO_ROOT   := $(abspath ../..)
-COMMON_DIR  := $(abspath ../common)
+# Paths are relative to the runner directory (make is run there), so a workspace path containing
+# spaces or parentheses never reaches a recipe or a make function.
+REPO_ROOT   := ../..
+COMMON_DIR  := ../common
 TF_DIR      := terraform
 TFVARS      := $(TF_DIR)/$(NAME).tfvars
 BACKEND     := $(TF_DIR)/$(NAME).backend.tfvars
@@ -37,7 +39,9 @@ TF = $(if $(wildcard $(LOCAL_TF)),$(LOCAL_TF),terraform)
 
 # Environment: switch with ENV=<name> to load environments/<name>.tfvars.
 ENV         ?= development
-ENV_TFVARS  := $(abspath ../environments/$(ENV).tfvars)
+ENV_TFVARS  := ../environments/$(ENV).tfvars
+# Terraform resolves -var-file relative to its -chdir directory.
+TF_ENV_TFVARS := ../$(ENV_TFVARS)
 
 JAR         := $(REPO_ROOT)/target/hpds-etl.jar
 IMAGE_TAR   ?= hpds-etl-runner.tar.gz
@@ -58,7 +62,7 @@ STATE_KEY   ?= tf_backend/etl-runners/hpds-etl/$(NAME)/terraform.tfstate
 # Exported so it reaches every terraform target, destroy included.
 export TF_VAR_environment := $(ENV)
 
-REPORTS_DIR ?= $(CURDIR)/reports
+REPORTS_DIR ?= reports
 SKIP_TESTS  ?= false
 
 .PHONY: help jar image image-save image-upload package ensure-terraform tf-path init plan apply \
@@ -92,7 +96,7 @@ jar:
 	cd $(REPO_ROOT) && ./mvnw -B clean package $(if $(filter true,$(SKIP_TESTS)),-DskipTests,)
 
 image:
-	@test -f $(JAR) || { echo "ERROR: $(JAR) not found -- run 'make jar' first"; exit 1; }
+	@test -f "$(JAR)" || { echo "ERROR: $(JAR) not found -- run 'make jar' first"; exit 1; }
 	cd $(REPO_ROOT) && docker buildx build --platform linux/amd64 --load \
 		-f etl-runners/Dockerfile -t $(IMAGE_NAME) .
 
@@ -120,7 +124,7 @@ ensure-terraform:
 	fi; \
 	if [ -x "$(LOCAL_TF)" ]; then \
 		echo "Using previously installed $(LOCAL_TF)"; \
-		$(LOCAL_TF) version | head -1; \
+		"$(LOCAL_TF)" version | head -1; \
 		exit 0; \
 	fi; \
 	echo "Installing Terraform $(TF_VERSION) to $(LOCAL_TF_DIR)"; \
@@ -132,7 +136,7 @@ ensure-terraform:
 	unzip -o -q "$(LOCAL_TF_DIR)/terraform.zip" -d "$(LOCAL_TF_DIR)"; \
 	rm -f "$(LOCAL_TF_DIR)/terraform.zip"; \
 	chmod +x "$(LOCAL_TF)"; \
-	echo "Installed: $$($(LOCAL_TF) version | head -1)"
+	echo "Installed: $$("$(LOCAL_TF)" version | head -1)"
 
 tf-path:
 	@echo $(TF)
@@ -146,10 +150,10 @@ validate-tf:
 	$(TF) -chdir=$(TF_DIR) validate
 
 plan:
-	$(TF) -chdir=$(TF_DIR) plan -var-file=$(ENV_TFVARS) -var-file=$(notdir $(TFVARS))
+	$(TF) -chdir=$(TF_DIR) plan -var-file=$(TF_ENV_TFVARS) -var-file=$(notdir $(TFVARS))
 
 apply:
-	$(TF) -chdir=$(TF_DIR) apply -var-file=$(ENV_TFVARS) -var-file=$(notdir $(TFVARS)) --auto-approve
+	$(TF) -chdir=$(TF_DIR) apply -var-file=$(TF_ENV_TFVARS) -var-file=$(notdir $(TFVARS)) --auto-approve
 
 output:
 	$(TF) -chdir=$(TF_DIR) output
@@ -169,16 +173,16 @@ fetch-reports:
 	# The workspace persists between builds; start clean or validation counts
 	# stale reports from earlier runs (e.g. "one mapping CSV per succeeded
 	# study (found 28)" after a prior full sweep left its CSVs behind).
-	@rm -rf $(REPORTS_DIR)
-	@mkdir -p $(REPORTS_DIR)
-	aws s3 sync "$$($(TF) -chdir=$(TF_DIR) output -raw reports_s3_uri)" $(REPORTS_DIR) \
+	@rm -rf "$(REPORTS_DIR)"
+	@mkdir -p "$(REPORTS_DIR)"
+	aws s3 sync "$$($(TF) -chdir=$(TF_DIR) output -raw reports_s3_uri)" "$(REPORTS_DIR)" \
 		--region $(AWS_REGION) --no-progress
-	@ls -l $(REPORTS_DIR)
+	@ls -l "$(REPORTS_DIR)"
 
 # --- Teardown ------------------------------------------------------------
 
 destroy:
-	$(TF) -chdir=$(TF_DIR) destroy -var-file=$(ENV_TFVARS) -var-file=$(notdir $(TFVARS)) --auto-approve
+	$(TF) -chdir=$(TF_DIR) destroy -var-file=$(TF_ENV_TFVARS) -var-file=$(notdir $(TFVARS)) --auto-approve
 
 clean: destroy
 	rm -f $(IMAGE_TAR)
