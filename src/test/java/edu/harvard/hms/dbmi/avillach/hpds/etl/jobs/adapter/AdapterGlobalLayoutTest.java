@@ -256,6 +256,80 @@ class AdapterGlobalLayoutTest {
         assertThat(report.at("/droppedDetail/studyNotHeld").asInt()).isEqualTo(1);
     }
 
+    /**
+     * Patient 1 holds phs000000.c1, patient 3 phs999999.c1; patient 2 has no {@code _consents} row. Each has a root
+     * {@code _studies_consents} row; patient 3 also has one written in the wrong case.
+     */
+    private Path rootInputs() throws Exception {
+        Path dir = Files.createDirectories(tmp.resolve("root-inputs"));
+        String c = "\"µ_consentsµ\"";
+        String root = "\"µ_studies_consentsµ\"";
+        Files.writeString(dir.resolve("global.csv"), String.join("\n",
+                "\"1\"," + c + ",\"\",\"phs000000.c1\",\"0\"", "\"1\"," + root + ",\"\",\"TRUE\",\"0\"",
+                "\"2\"," + root + ",\"\",\"TRUE\",\"0\"",
+                "\"3\"," + c + ",\"\",\"phs999999.c1\",\"0\"", "\"3\"," + root + ",\"\",\"TRUE\",\"0\"",
+                "\"3\",\"µ_STUDIES_CONSENTSµ\",\"\",\"TRUE\",\"0\"", ""));
+        Files.writeString(dir.resolve("a.csv"), "\"1\",\"µphs000000µxµ\",\"1\",\"\",\"0\"\n");
+        Files.writeString(dir.resolve("b.csv"), "\"3\",\"µphs999999µxµ\",\"1\",\"\",\"0\"\n");
+        writeManifest(dir);
+        return dir;
+    }
+
+    @Test
+    void the_root_studies_consents_row_of_a_patient_with_a_consent_is_written_once_to_the_global_partition() throws Exception {
+        Path dir = rootInputs();
+        Path out = tmp.resolve("root");
+        Outcome o = run(dir, out, Map.of("max-reject-fraction", "1"));
+        assertThat(o.exit()).as(o.message()).isZero();
+        List<String> global = Files.readAllLines(out.resolve("global-allConcepts.csv"));
+        assertThat(global).filteredOn(r -> r.contains("µ_studies_consentsµ")).containsExactlyInAnyOrder(
+                "\"1\",\"µ_studies_consentsµ\",\"\",\"TRUE\",\"\"", "\"3\",\"µ_studies_consentsµ\",\"\",\"TRUE\",\"\"");
+        assertThat(AdapterTestSupport.outputRows(out)).filteredOn(r -> r.contains("µ_studies_consentsµ")).hasSize(2)
+                .allMatch(r -> r.startsWith("\"global\","));
+        JsonNode report = AdapterTestSupport.json(out.resolve("report.json"));
+        assertThat(report.at("/globalPartition/studiesConsentsRootRows").asInt()).isEqualTo(2);
+        assertThat(report.at("/rows/balanced").asBoolean()).isTrue();
+        assertThat(AdapterTestSupport.contractProblems(out)).isEmpty();
+    }
+
+    @Test
+    void the_root_studies_consents_row_of_a_patient_with_no_consent_is_dropped_and_counted() throws Exception {
+        Path dir = rootInputs();
+        Path out = tmp.resolve("root-noconsent");
+        Outcome o = run(dir, out, Map.of("max-reject-fraction", "1"));
+        assertThat(o.exit()).as(o.message()).isZero();
+        assertThat(AdapterTestSupport.outputRows(out)).noneMatch(r -> r.startsWith("\"global\",\"2\","));
+        JsonNode report = AdapterTestSupport.json(out.resolve("report.json"));
+        assertThat(report.at("/droppedDetail/globalNoConsent").asInt()).isEqualTo(1);
+        assertThat(report.at("/rejects/byCode/UNKNOWN_GLOBAL_PATH").asInt()).isZero();
+    }
+
+    @Test
+    void the_root_studies_consents_row_in_the_wrong_case_is_rejected_as_non_canonical() throws Exception {
+        Path dir = rootInputs();
+        Path out = tmp.resolve("root-case");
+        Outcome o = run(dir, out, Map.of("max-reject-fraction", "1"));
+        assertThat(o.exit()).as(o.message()).isZero();
+        JsonNode report = AdapterTestSupport.json(out.resolve("report.json"));
+        assertThat(report.at("/rejects/byCode/NON_CANONICAL_PATH").asInt()).isEqualTo(1);
+        assertThat(AdapterTestSupport.outputRows(out)).noneMatch(r -> r.contains("µ_STUDIES_CONSENTSµ"));
+    }
+
+    @Test
+    void with_studies_the_root_studies_consents_row_of_a_patient_only_in_studies_left_out_is_dropped() throws Exception {
+        Path dir = rootInputs();
+        Path out = tmp.resolve("root-scope");
+        Outcome o = run(dir, out, Map.of("studies", "phs999999", "max-reject-fraction", "1"));
+        assertThat(o.exit()).as(o.message()).isZero();
+        assertThat(Files.readAllLines(out.resolve("global-allConcepts.csv"))).filteredOn(r -> r.contains("µ_studies_consentsµ"))
+                .containsExactly("\"3\",\"µ_studies_consentsµ\",\"\",\"TRUE\",\"\"");
+        JsonNode report = AdapterTestSupport.json(out.resolve("report.json"));
+        assertThat(report.at("/globalPartition/studiesConsentsRootRows").asInt()).isEqualTo(1);
+        assertThat(report.at("/droppedDetail/excludedStudy").asInt()).isEqualTo(2);
+        assertThat(report.at("/droppedDetail/globalNoConsent").asInt()).isEqualTo(1);
+        assertThat(report.at("/rows/balanced").asBoolean()).isTrue();
+    }
+
     @Test
     void with_studies_the_global_partition_holds_only_the_rows_of_the_studies_in_scope() throws Exception {
         Path dir = leakInputs();
