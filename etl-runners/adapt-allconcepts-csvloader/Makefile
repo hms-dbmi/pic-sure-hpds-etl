@@ -31,7 +31,7 @@ preflight:
 	@./preflight.sh
 
 validate:
-	@./validate.sh $(REPORTS_DIR) "$(TF_VAR_run_id)"
+	@./validate.sh "$(REPORTS_DIR)" "$(TF_VAR_run_id)"
 
 test:
 	@./test/run-tests.sh
