@@ -31,6 +31,7 @@ derived artifacts from newly migrated data.
 - [Stage 4: Split AllConcepts](#stage-4-split-allconcepts)
 - [Stage 5: Generate Global AllConcepts](#stage-5-generate-global-allconcepts)
 - [Stage 6: Create VCF Indexes](#stage-6-create-vcf-indexes)
+- [Harmonized Data Sets](#harmonized-data-sets)
 - [Stage 7: Merge AllConcepts](#stage-7-merge-allconcepts)
 - [Stage 8: AllConcepts Manifest](#stage-8-allconcepts-manifest)
 - [Stage 9: Back Up Participant DB](#stage-9-back-up-participant-db)
@@ -73,6 +74,11 @@ Build ▸ Tests
              ▼
 ┌─────────────────────────┐
 │  Create VCF indexes      │  (genomic studies only, one run)
+└────────────┬────────────┘
+             ▼
+┌─────────────────────────┐
+│  Harmonized data sets    │  (the split's studies marked DCC Harmonized = Yes)
+│  harmonized-etl-pipeline │  their harmonized rows back in their own consent partitions
 └────────────┬────────────┘
              ▼
 ┌─────────────────────────┐
@@ -555,6 +561,23 @@ or only those not yet marked "Data Processed" when that is unchecked. Writes
 
 ---
 
+## Harmonized Data Sets
+
+**Job:** `harmonized-etl-pipeline` ([`Jenkinsfile.harmonized`](../Jenkinsfile.harmonized)), called
+with `CALLED_BY=migration`; see [`HARMONIZED_PIPELINE.md`](HARMONIZED_PIPELINE.md)
+
+The split drops every `\DCC Harmonized data set\` path from a study's legacy allConcepts
+([Stage 4](#stage-4-split-allconcepts)). This stage puts the harmonized rows back, written from the
+harmonization's own source with the study's migrated consents, into each study's own consent
+partitions (`{study_id}/allConcepts/c{code}/{study_id}_allConcepts_c{code}_dcc.csv`), which the merge
+then joins with the split's file. It covers the split's studies (ready, not excluded, `STUDY_FILTER`
+and `INCLUDE_PROCESSED` applied) that managed inputs mark `DCC Harmonized = Yes`; with
+`HARMONIZED_PIPELINE_JOB` blank, their partitions have no harmonized rows. With `MANAGED_INPUTS`
+blank no study can be matched to a harmonization: the stage does nothing and marks the build
+UNSTABLE. A failure fails the build before the merge. Skipped under `PREFLIGHT_ONLY`.
+
+---
+
 ## Stage 7: Merge AllConcepts
 
 **Job:** `merge-allconcepts`
@@ -725,6 +748,7 @@ Data paths below are under `s3://bdc-etl-data-d0d6191/avillach-73-bdcatalyst-etl
 | `ALL_CONCEPTS_OUTPUT` | `…/__migration__/global_allconcepts/` | Output for global AllConcepts (must be `s3://`) |
 | `VCF_INDEXES_JOB` | `create-vcf-indexes` | VCF index runner job |
 | `VCF_INDEXES_OUTPUT` | `…/__migration__/vcf_indexes/` | Output for VCF indexes (must be `s3://`) |
+| `HARMONIZED_PIPELINE_JOB` | `harmonized-etl-pipeline` | Puts harmonized rows back in the migrated studies' partitions ([Harmonized Data Sets](#harmonized-data-sets)); blank skips it |
 | `GLOBAL_ALLCONCEPTS_TIMEOUT_SECONDS` | `10800` | How long generate-global-all-concepts may run before it is failed as stuck (exit 124), inside its own 4 h limit |
 | `MERGE_ALLCONCEPTS_JOB` | `merge-allconcepts` | Merge runner job |
 | `MERGE_ALLCONCEPTS_INPUT` | (blank) | Prefix to merge and write the manifest at; blank = `DATA_ROOT` |

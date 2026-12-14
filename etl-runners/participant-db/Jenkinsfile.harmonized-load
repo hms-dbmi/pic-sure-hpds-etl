@@ -1,0 +1,82 @@
+// =============================================================================
+// SHARED -- harmonized-db-load
+//
+// Loads a harmonization's source dump into the participant database as schema harmonized_<id>,
+// where harmonized-all-concepts joins it with participants and consents (harmonized-load.sh). The
+// dump is the legacy dccharmonized database's plain SQL backup
+// ({DATA_ROOT}/dcc_harmonized/DCC_harmonized_backup.sql), or one harmonized-import wrote for a newer
+// DCC release.
+//
+//   that dump version already loaded   nothing to do (FORCE reloads it)
+//   KEEP_LOADED, another dump loaded   nothing to do: kept, with a warning (FORCE loads this one)
+//   otherwise                          restored into a scratch database, reshaped into
+//                                      harmonized_<id>, and swapped in in one transaction
+//
+// The schema is not part of the participant DB backups (they dump schema etl only): after a restore
+// the next load finds nothing loaded and loads again. harmonized-etl-pipeline runs this before
+// writing anything; run it standalone to stage a new dump.
+//
+// The participant database must be up (participant-db-start).
+// =============================================================================
+
+pipeline {
+    agent any
+
+    options {
+        timestamps()
+        buildDiscarder(logRotator(numToKeepStr: '50'))
+        // Two loads at once would drop each other's scratch database.
+        disableConcurrentBuilds()
+        timeout(time: 3, unit: 'HOURS')
+    }
+
+    parameters {
+        string(name: 'HARMONIZATION', defaultValue: 'dcc',
+               description: 'Which harmonization to load: its schema is harmonized_<HARMONIZATION>.')
+        string(name: 'DUMP_URI', defaultValue: 's3://bdc-etl-data-d0d6191/avillach-73-bdcatalyst-etl/BAM_testing/dcc_harmonized/DCC_harmonized_backup.sql',
+               description: 'The source dump (s3://): plain SQL or pg_dump custom format, with its data set tables in schema decoded and, optionally, its data dictionary as dict.metadata.')
+        booleanParam(name: 'FORCE', defaultValue: false,
+               description: 'Load the dump even if that version is already loaded.')
+        booleanParam(name: 'KEEP_LOADED', defaultValue: false,
+               description: 'Keep the schema if it was loaded from a different dump; DUMP_URI is then only loaded when nothing is. harmonized-etl-pipeline sets it when no dump is named, so a newer release is not replaced by the default.')
+        choice(name: 'ENV', choices: ['development'],
+               description: 'Target environment. Selects etl-runners/environments/<ENV>.tfvars.')
+    }
+
+    environment {
+        ENV        = "${params.ENV ?: 'development'}"
+        AWS_REGION = 'us-east-1'
+    }
+
+    stages {
+        stage('Load') {
+            steps {
+                script {
+                    currentBuild.displayName = "#${env.BUILD_NUMBER} ${params.HARMONIZATION?.trim()}" + (params.FORCE ? ' (force)' : '')
+                }
+                sh 'rm -f pdb-error.txt'
+                withEnv(["HRMN_ID=${params.HARMONIZATION?.trim() ?: ''}",
+                         "DUMP_URI=${params.DUMP_URI?.trim() ?: ''}",
+                         "FORCE=${params.FORCE}",
+                         "KEEP_LOADED=${params.KEEP_LOADED}",
+                         "PDB_ERROR_FILE=${env.WORKSPACE}/pdb-error.txt"]) {
+                    sh 'etl-runners/participant-db/harmonized-load.sh "$ENV" "$HRMN_ID" "$DUMP_URI"'
+                }
+            }
+        }
+    }
+
+    post {
+        failure {
+            script {
+                def lines = fileExists('pdb-error.txt') ? readFile('pdb-error.txt').trim().readLines().findAll { it.trim() } : []
+                currentBuild.description = lines ? lines.join('; ') : 'failed; see the console'
+            }
+            echo 'harmonized-db-load FAILED. The schema in the participant database is unchanged; the scratch ' +
+                 'database was dropped.'
+        }
+        cleanup {
+            sh 'rm -f pdb-error.txt'
+        }
+    }
+}

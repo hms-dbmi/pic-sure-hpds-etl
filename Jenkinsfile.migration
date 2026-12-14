@@ -119,6 +119,8 @@ pipeline {
                description: 'S3 prefix to scan for {study_id}/allConcepts/c{code}/ folders to merge. Blank defaults to DATA_ROOT.')
         string(name: 'ALLCONCEPTS_MANIFEST_JOB', defaultValue: 'generate-allconcepts-manifest',
                description: 'Jenkins job that writes the versioned allConcepts_manifest.csv at DATA_ROOT')
+        string(name: 'HARMONIZED_PIPELINE_JOB', defaultValue: 'harmonized-etl-pipeline',
+               description: 'Jenkins job that runs Jenkinsfile.harmonized. The split drops every \\DCC Harmonized data set\\ path from the legacy allConcepts, so the migrated studies marked for a harmonization (DCC Harmonized = Yes) get its rows back in their own consent partitions, before the merge. Blank skips it: those partitions then have no harmonized rows.')
         string(name: 'DB_START_JOB', defaultValue: 'participant-db-start',
                description: 'Jenkins job that runs etl-runners/participant-db/Jenkinsfile.start')
         string(name: 'DB_BACKUP_JOB', defaultValue: 'participant-db-backup',
@@ -405,6 +407,32 @@ pipeline {
                         echo "Could not copy artifacts for vcf-indexes (${err.message}); " +
                              "they remain on ${params.VCF_INDEXES_JOB} #${downstream.number}."
                     }
+                }
+            }
+        }
+
+        stage('Harmonized data sets') {
+            // The split drops every \DCC Harmonized data set\ path from the legacy allConcepts: the
+            // migrated studies managed inputs mark for a harmonization get its rows back here, in their
+            // own consent partitions, written from the harmonization's source by harmonized-etl-pipeline
+            // with their migrated consents. Before the merge, which publishes them; a failure stops the
+            // run with every MERGED file as it was. Same studies as the split: ready, not excluded,
+            // STUDY_FILTER and INCLUDE_PROCESSED applied.
+            when { expression { !params.PREFLIGHT_ONLY && params.HARMONIZED_PIPELINE_JOB?.trim() } }
+            steps {
+                script {
+                    if (!params.MANAGED_INPUTS?.trim()) {
+                        // Which studies are marked is only in managed inputs; the split dropped their paths anyway.
+                        unstable('MANAGED_INPUTS is blank, so no study can be matched to a harmonization: the ' +
+                                 'migrated studies are published without harmonized rows (the split dropped them).')
+                        return
+                    }
+                    def managedInputs = laterStageManagedInputs()
+                    def filter = (params.STUDY_FILTER ?: '').split(',').collect { it.trim() }.findAll { it } as Set
+                    def studies = orch().readManagedInputs(managedInputs).findAll {
+                        it.ready && (params.INCLUDE_PROCESSED || !it.processed) && (!filter || it.studyId in filter)
+                    }
+                    orch().runHarmonizedDataSets('migration', studies, managedInputs, ownRunnerImage())
                 }
             }
         }

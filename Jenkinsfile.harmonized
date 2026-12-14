@@ -1,0 +1,364 @@
+// =============================================================================
+// HARMONIZED ETL PIPELINE (harmonized-etl-pipeline) -- harmonized data sets in the study partitions.
+//
+// A harmonization (DCC first; see HarmonizationSource and orchestrator.groovy harmonizations()) is
+// a data set built across studies. Its rows are written into each source study's OWN consent
+// partitions, so they share that study's consents: harmonized-all-concepts writes
+// {DATA_ROOT}/{study}/allConcepts/c{code}/{study}_allConcepts_c{code}_{suffix}.csv beside the study's
+// own source file, and Merge AllConcepts joins them. Updating one study re-consents only that
+// study's harmonized rows: its files are rebuilt from its participants' consents as they are now, and
+// no other study's partitions are touched.
+//
+// Two ways in:
+//   CALLED_BY=permanent|migration  /Jenkinsfile and Jenkinsfile.migration call this, after their
+//                                  per-study allConcepts and before their merge, with the studies of
+//                                  their run marked for the harmonization. Only the harmonization's
+//                                  own stages run (load the source, write the files): the caller has
+//                                  built, tested and packaged, started the participant DB, and merges,
+//                                  publishes the manifest and backs up afterwards.
+//   CALLED_BY=standalone           a new source (a DCC release imported by harmonized-import) or a
+//                                  re-run: build, test and package, make sure the participant DB is up,
+//                                  then the harmonization's stages, then Merge AllConcepts (the studies
+//                                  in this run) and the AllConcepts manifest, so the change is published.
+//                                  Never run it while /Jenkinsfile or Jenkinsfile.migration runs.
+//
+// Harmonization stages:
+//   Load harmonized source   harmonized-db-load: the source dump into the participant DB as schema
+//                            harmonized_<id>, unless that version is already there. With no
+//                            HARMONIZED_SOURCE_DUMP the source already loaded is kept, whatever dump
+//                            it came from: only a named dump switches releases.
+//   Harmonized allConcepts   harmonized-all-concepts on one runner, for every study in the run; its
+//                            per-study outcome goes to downstream-artifacts/study-outcomes/
+//
+// The participant DB is only read (the harmonization's schema is not part of its backups), so a
+// standalone run neither marks it dirty nor backs it up.
+//
+// Exit codes the stages gate on (see ExitCode.java):
+//   0 success | 1 unknown | 2 validation | 3 data | 4 infrastructure | 5 config
+// =============================================================================
+
+// The loaded etl-runners/common/orchestrator.groovy (loaded on first use).
+ORCH = null
+
+pipeline {
+    agent any
+
+    tools {
+        jdk 'jdk-25'
+    }
+
+    options {
+        timestamps()
+        buildDiscarder(logRotator(numToKeepStr: '50', artifactNumToKeepStr: '20'))
+        // Two runs would load the same source schema and write the same partitions.
+        disableConcurrentBuilds()
+        timeout(time: 24, unit: 'HOURS')
+    }
+
+    parameters {
+        string(name: 'HARMONIZATION', defaultValue: 'dcc',
+               description: 'Which harmonization (orchestrator.groovy harmonizations(); dcc = DCC Harmonized).')
+        string(name: 'STUDY_IDS', defaultValue: '',
+               description: 'Comma-separated study ids to (re)harmonize. Blank: every study managed inputs mark ready and part of the harmonization. The callers pass their run\'s marked studies.')
+        choice(name: 'CALLED_BY', choices: ['standalone', 'permanent', 'migration'],
+               description: 'standalone runs build, tests, the participant DB start, the merge and the manifest too; permanent/migration (set by those pipelines) run only the harmonization\'s own stages.')
+        string(name: 'MANAGED_INPUTS', defaultValue: '',
+               description: 'REQUIRED. The managed inputs CSV (s3://): which studies are ready and marked for the harmonization.')
+        string(name: 'DATA_ROOT', defaultValue: 's3://bdc-etl-data-d0d6191/avillach-73-bdcatalyst-etl/BAM_testing',
+               description: 'Root of the per-study folders (s3://, versioned bucket). The harmonization\'s own files are in {DATA_ROOT}/<its folder>/ (dcc_harmonized/ for DCC).')
+        string(name: 'HARMONIZED_SOURCE_DUMP', defaultValue: '',
+               description: 'The source dump to load (s3://). Blank: keep the source already loaded, whatever dump it came from; load {DATA_ROOT}/dcc_harmonized/DCC_harmonized_backup.sql for DCC only when nothing is (or when it is the one loaded and has a new version). Set it to a dump harmonized-import wrote to move to a new release.')
+        booleanParam(name: 'FORCE_SOURCE_RELOAD', defaultValue: false,
+               description: 'Reload the source dump even if that version is already loaded.')
+        booleanParam(name: 'WRITE_METADATA', defaultValue: true,
+               description: 'Standalone only: write the source\'s data dictionary to {DATA_ROOT}/<its folder>/metadata/hrmn_metadata.json for the dictionary ETL.')
+        string(name: 'HARMONIZED_JOB', defaultValue: 'harmonized-all-concepts',
+               description: 'Jenkins job that runs etl-runners/harmonized-all-concepts/Jenkinsfile')
+        string(name: 'HARMONIZED_DB_LOAD_JOB', defaultValue: 'harmonized-db-load',
+               description: 'Jenkins job that runs etl-runners/participant-db/Jenkinsfile.harmonized-load')
+        string(name: 'HARMONIZED_TIMEOUT_SECONDS', defaultValue: '10800',
+               description: 'How long harmonized-all-concepts may run before it is failed as stuck (exit 124), inside that job\'s own 4 h limit.')
+        string(name: 'PREBUILT_IMAGE_TAR', defaultValue: '',
+               description: 'Runner image tarball under s3://<stack bucket>/etl-runner/container/, set by a calling pipeline. Blank: a standalone run packages its own.')
+        booleanParam(name: 'RUN_INTEGRATION_TESTS', defaultValue: true,
+               description: 'Standalone only: run the Testcontainers *IT suites (needs a Docker daemon on the agent).')
+        booleanParam(name: 'PREFLIGHT_ONLY', defaultValue: false,
+               description: 'Check the parameters and managed inputs, list the studies, and stop.')
+        string(name: 'MERGE_ALLCONCEPTS_JOB', defaultValue: 'merge-allconcepts',
+               description: 'Standalone only: Jenkins job that runs the merge-allconcepts runner')
+        string(name: 'MERGE_ALLCONCEPTS_PARALLELISM', defaultValue: '8',
+               description: 'Standalone only: merge-allconcepts --parallelism, 1-16')
+        string(name: 'MERGE_ALLCONCEPTS_TIMEOUT_SECONDS', defaultValue: '14400',
+               description: 'Standalone only: how long merge-allconcepts may run before it is failed as stuck (exit 124)')
+        string(name: 'MERGE_ALLCONCEPTS_INSTANCE_TYPE', defaultValue: 'c5.xlarge',
+               description: 'Standalone only: EC2 instance type for merge-allconcepts.')
+        string(name: 'ALLCONCEPTS_MANIFEST_JOB', defaultValue: 'generate-allconcepts-manifest',
+               description: 'Standalone only: Jenkins job that writes the versioned allConcepts_manifest.csv at DATA_ROOT')
+        string(name: 'ALL_CONCEPTS_OUTPUT', defaultValue: 's3://bdc-etl-data-d0d6191/avillach-73-bdcatalyst-etl/global_allconcepts/',
+               description: 'Standalone only: where global_AllConcepts.csv is, for the manifest\'s _global row (as the permanent pipeline writes it).')
+        string(name: 'DB_START_JOB', defaultValue: 'participant-db-start',
+               description: 'Standalone only: Jenkins job that runs etl-runners/participant-db/Jenkinsfile.start (only reads it here: no run id, nothing replaced)')
+        choice(name: 'ENV', choices: ['development'],
+               description: 'Target environment. Selects etl-runners/environments/<ENV>.tfvars.')
+    }
+
+    environment {
+        ENV        = "${params.ENV ?: 'development'}"
+        AWS_REGION = 'us-east-1'
+    }
+
+    stages {
+        stage('Resolve studies') {
+            steps {
+                script {
+                    sh 'rm -rf downstream-artifacts'
+                    resolveHarmonizedStudies()
+                }
+            }
+        }
+
+        stage('Build') {
+            when { expression { standalone() && !params.PREFLIGHT_ONLY } }
+            steps {
+                sh './mvnw -B clean package -DskipTests'
+            }
+        }
+
+        stage('Tests') {
+            when { expression { standalone() && !params.PREFLIGHT_ONLY } }
+            steps {
+                // As in /Jenkinsfile: Testcontainers reaches the host's podman through the mounted socket.
+                withEnv(['TESTCONTAINERS_RYUK_DISABLED=true',
+                         'TESTCONTAINERS_HOST_OVERRIDE=host.containers.internal']) {
+                    sh(params.RUN_INTEGRATION_TESTS ? './mvnw -B verify' : './mvnw -B test')
+                }
+                sh 'make -C etl-runners/participant-db test'
+            }
+            post {
+                always {
+                    junit testResults: 'target/surefire-reports/*.xml,target/failsafe-reports/*.xml', allowEmptyResults: true
+                }
+            }
+        }
+
+        stage('Package runner image') {
+            when { expression { standalone() && !params.PREFLIGHT_ONLY && !params.PREBUILT_IMAGE_TAR?.trim() } }
+            steps {
+                script { orch().packageRunnerImage() }
+            }
+        }
+
+        stage('Start participant DB') {
+            // Only read here: a standalone start (no run id) keeps a running database as it is.
+            when { expression { standalone() && !params.PREFLIGHT_ONLY } }
+            steps {
+                script {
+                    def downstream = build(job: params.DB_START_JOB, wait: true, propagate: false, parameters: [
+                        string(name: 'RUN_ID', value: ''),
+                        booleanParam(name: 'OVERWRITE', value: false),
+                        string(name: 'RESTORE_FROM', value: ''),
+                        string(name: 'IF_LAST_RUN_FAILED', value: 'continue'),
+                        string(name: 'ENV', value: params.ENV),
+                    ])
+                    if (downstream.result != 'SUCCESS') {
+                        error("${params.DB_START_JOB} #${downstream.number} ended ${downstream.result}${orch().failureDetail(downstream)}: " +
+                              'the participant database did not come up.')
+                    }
+                }
+            }
+        }
+
+        stage('Load harmonized source') {
+            when { expression { !params.PREFLIGHT_ONLY } }
+            steps {
+                script {
+                    def downstream = build(job: params.HARMONIZED_DB_LOAD_JOB, wait: true, propagate: false, parameters: [
+                        string(name: 'HARMONIZATION', value: env.HRMN_ID),
+                        string(name: 'DUMP_URI', value: env.HRMN_SOURCE_DUMP),
+                        booleanParam(name: 'FORCE', value: params.FORCE_SOURCE_RELOAD),
+                        booleanParam(name: 'KEEP_LOADED', value: env.HRMN_KEEP_LOADED == 'true'),
+                        string(name: 'ENV', value: params.ENV),
+                    ])
+                    if (downstream.result != 'SUCCESS') {
+                        error("${params.HARMONIZED_DB_LOAD_JOB} #${downstream.number} ended ${downstream.result}${orch().failureDetail(downstream)}: " +
+                              "the ${env.HRMN_ID} source was not loaded, so nothing was written.")
+                    }
+                }
+            }
+        }
+
+        stage('Harmonized allConcepts') {
+            when { expression { !params.PREFLIGHT_ONLY } }
+            steps {
+                script {
+                    if (standalone()) {
+                        orch().ensureRunnerImage()
+                    }
+                    try {
+                        orch().runDownstream(params.HARMONIZED_JOB, [
+                            string(name: 'HARMONIZATION', value: env.HRMN_ID),
+                            string(name: 'OUTPUT', value: env.HRMN_DATA_ROOT + '/'),
+                            string(name: 'STUDY_IDS', value: env.HRMN_STUDIES),
+                            string(name: 'METADATA_OUTPUT', value: standalone() && params.WRITE_METADATA
+                                    ? "${env.HRMN_DATA_ROOT}/${env.HRMN_DIR}/metadata/" : ''),
+                            string(name: 'MANAGED_INPUTS', value: params.MANAGED_INPUTS.trim()),
+                            string(name: 'RUN_ID', value: "${orch().runTag()}-${env.HRMN_ID}"),
+                            string(name: 'JOB_TIMEOUT_SECONDS', value: params.HARMONIZED_TIMEOUT_SECONDS.trim()),
+                            string(name: 'PREBUILT_IMAGE_TAR', value: imageTar()),
+                            string(name: 'ENV', value: params.ENV),
+                            booleanParam(name: 'SKIP_TESTS', value: true),
+                        ], 'downstream-artifacts/harmonized-all-concepts')
+                    } finally {
+                        writeHarmonizedOutcomes()
+                    }
+                }
+            }
+        }
+
+        stage('Merge AllConcepts') {
+            when { expression { standalone() && !params.PREFLIGHT_ONLY } }
+            steps {
+                script {
+                    orch().runDownstream(params.MERGE_ALLCONCEPTS_JOB, [
+                        string(name: 'INPUT', value: env.HRMN_DATA_ROOT),
+                        string(name: 'MANAGED_INPUTS', value: params.MANAGED_INPUTS.trim()),
+                        string(name: 'STUDY_IDS', value: env.HRMN_STUDIES),
+                        string(name: 'PARALLELISM', value: params.MERGE_ALLCONCEPTS_PARALLELISM.trim()),
+                        string(name: 'JOB_TIMEOUT_SECONDS', value: params.MERGE_ALLCONCEPTS_TIMEOUT_SECONDS.trim()),
+                        string(name: 'INSTANCE_TYPE', value: params.MERGE_ALLCONCEPTS_INSTANCE_TYPE.trim()),
+                        string(name: 'RUN_ID', value: "${orch().runTag()}-merge-allconcepts"),
+                        string(name: 'PREBUILT_IMAGE_TAR', value: imageTar()),
+                        string(name: 'ENV', value: params.ENV),
+                        booleanParam(name: 'SKIP_TESTS', value: true),
+                    ], 'downstream-artifacts/merge-allconcepts')
+                }
+            }
+        }
+
+        stage('AllConcepts manifest') {
+            when { expression { standalone() && !params.PREFLIGHT_ONLY } }
+            steps {
+                script {
+                    orch().runDownstream(params.ALLCONCEPTS_MANIFEST_JOB, [
+                        string(name: 'INPUT', value: env.HRMN_DATA_ROOT),
+                        string(name: 'GLOBAL_ALLCONCEPTS', value: params.ALL_CONCEPTS_OUTPUT.trim()),
+                        string(name: 'MANAGED_INPUTS', value: params.MANAGED_INPUTS.trim()),
+                        string(name: 'RUN_ID', value: "${orch().runTag()}-allconcepts-manifest"),
+                        string(name: 'PREBUILT_IMAGE_TAR', value: imageTar()),
+                        string(name: 'ENV', value: params.ENV),
+                        booleanParam(name: 'SKIP_TESTS', value: true),
+                    ], 'downstream-artifacts/allconcepts-manifest',
+                       ': the manifest was NOT updated. Its report lists every missing or stale MERGED file.')
+                }
+            }
+        }
+    }
+
+    post {
+        always {
+            script {
+                // Only an image this build packaged; a caller's belongs to the caller.
+                orch().removeRunnerImage()
+            }
+            archiveArtifacts artifacts: 'downstream-artifacts/**', allowEmptyArchive: true
+        }
+        failure {
+            script {
+                // Read by the calling pipeline, which quotes it when this build fails its stage.
+                if (!currentBuild.description) {
+                    currentBuild.description = 'failed; see downstream-artifacts/study-outcomes/ and the console'
+                }
+            }
+        }
+        success {
+            echo "Harmonized ${env.HRMN_ID ?: ''} rows written for ${env.HRMN_STUDIES ?: 'no studies'}" +
+                 (standalone() ? ', merged and published in the manifest.' : '; the calling pipeline merges and publishes them.')
+        }
+    }
+}
+
+def standalone() {
+    return params.CALLED_BY == 'standalone'
+}
+
+// The caller's runner image, or the one this build packaged.
+def imageTar() {
+    return params.PREBUILT_IMAGE_TAR?.trim() ?: orch().ownRunnerImage()
+}
+
+// Checks the parameters, reads managed inputs and settles the run's studies: STUDY_IDS (each must be
+// marked for the harmonization; the job skips its excluded ones), or every ready, marked study. Sets
+// HRMN_ID, HRMN_DIR, HRMN_DATA_ROOT, HRMN_SOURCE_DUMP, HRMN_KEEP_LOADED and HRMN_STUDIES.
+def resolveHarmonizedStudies() {
+    def id = params.HARMONIZATION?.trim()
+    def h = orch().harmonizations()[id]
+    if (h == null) {
+        error("Unknown HARMONIZATION '${id}'; known: ${orch().harmonizations().keySet().join(', ')}")
+    }
+    for (p in ['MANAGED_INPUTS', 'DATA_ROOT']) {
+        if (!"${params[p] ?: ''}".trim().startsWith('s3://')) {
+            error("${p} must be an s3:// URI, got '${params[p] ?: ''}'.")
+        }
+    }
+    def dataRoot = params.DATA_ROOT.trim().replaceAll(/\/+$/, '')
+    def dump = params.HARMONIZED_SOURCE_DUMP?.trim() ?: "${dataRoot}/${h.dir}/${h.dump}"
+    if (!(dump ==~ /^s3:\/\/[^\/]+\/.+[^\/]$/)) {
+        error("HARMONIZED_SOURCE_DUMP must be an s3://<bucket>/<key> URI, got '${dump}'.")
+    }
+
+    def rows = orch().readManagedInputs(params.MANAGED_INPUTS.trim())
+    def requested = (params.STUDY_IDS ?: '').split(',').collect { it.trim() }.findAll { it }.unique()
+    def studies
+    if (requested) {
+        def byId = rows.collectEntries { [(it.studyId): it] }
+        def notMarked = requested.findAll { !(byId[it]?.harmonizations ?: []).contains(id) }
+        if (notMarked) {
+            error("Not marked '${h.column} = Yes' in managed inputs: ${notMarked.join(', ')}")
+        }
+        studies = requested
+    } else {
+        studies = rows.findAll { it.ready && it.harmonizations.contains(id) }*.studyId.unique()
+        if (!studies) {
+            error("No study in managed inputs is both ready and marked '${h.column} = Yes'.")
+        }
+    }
+
+    env.HRMN_ID = id
+    env.HRMN_DIR = h.dir
+    env.HRMN_DATA_ROOT = dataRoot
+    env.HRMN_SOURCE_DUMP = dump
+    env.HRMN_KEEP_LOADED = params.HARMONIZED_SOURCE_DUMP?.trim() ? 'false' : 'true'
+    env.HRMN_STUDIES = studies.join(',')
+    currentBuild.displayName = "#${env.BUILD_NUMBER} ${id} ${params.CALLED_BY}" +
+        (requested ? " (${studies.size()} study/studies)" : " sweep (${studies.size()})")
+    echo "Harmonization ${id}: source ${dump}" + (env.HRMN_KEEP_LOADED == 'true' ? ' (unless another is loaded)' : '')
+    echo "Studies (${studies.size()}): ${env.HRMN_STUDIES}"
+}
+
+// downstream-artifacts/study-outcomes/harmonized-<id>.tsv: each study's outcome from the job's
+// report (study_id, result, rows, reason), or NOT_RUN for every study when there is no report.
+def writeHarmonizedOutcomes() {
+    withEnv(["HRMN_OUT=downstream-artifacts/study-outcomes/harmonized-${env.HRMN_ID}.tsv"]) {
+        sh(returnStatus: true, script: '''#!/bin/bash
+            mkdir -p "$(dirname "$HRMN_OUT")"
+            report=$(find downstream-artifacts/harmonized-all-concepts -name 'harmonized-all-concepts-*.json' 2>/dev/null | head -1)
+            {
+              printf 'study_id\\tresult\\trows\\treason\\n'
+              if [ -n "$report" ]; then
+                jq -r '(.metrics.studyResults // {}) | to_entries[]
+                       | [.key, .value.status, (.value.rows | tostring), (.value.reason // "")] | @tsv' "$report"
+              else
+                tr ',' '\\n' <<<"$HRMN_STUDIES" | awk 'NF {print $0 "\\tNOT_RUN\\t\\tno report"}'
+              fi
+            } > "$HRMN_OUT"
+        ''')
+    }
+}
+
+// The loaded etl-runners/common/orchestrator.groovy (loaded on first use).
+def orch() {
+    if (ORCH == null) {
+        ORCH = load 'etl-runners/common/orchestrator.groovy'
+    }
+    return ORCH
+}

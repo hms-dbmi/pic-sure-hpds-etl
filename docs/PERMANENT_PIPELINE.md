@@ -21,6 +21,7 @@ Orchestrated by [`/Jenkinsfile`](../Jenkinsfile) (Jenkins job `hpds-etl-pipeline
 - [Stage 6: Generate Global AllConcepts](#stage-6-generate-global-allconcepts)
 - [Stage 7: Create VCF Indexes](#stage-7-create-vcf-indexes)
 - [Stage 8: Generate Per-Study AllConcepts](#stage-8-generate-per-study-allconcepts)
+- [Harmonized Data Sets](#harmonized-data-sets)
 - [Stage 9: Merge AllConcepts](#stage-9-merge-allconcepts)
 - [Stage 10: AllConcepts Manifest](#stage-10-allconcepts-manifest)
 - [Stage 11: Back Up Participant DB](#stage-11-back-up-participant-db)
@@ -69,6 +70,12 @@ Build ▸ Tests ▸ Resolve studies   probe every study's inputs (in parallel); 
           │  AllConcepts          │  first) any failure halts here, before the merge
           │  all-concepts-data-   │
           │  generator            │
+          └───────────┬───────────┘
+                      ▼
+          ┌───────────────────────┐
+          │  Harmonized data sets │  (the run's studies marked DCC Harmonized = Yes, per
+          │  harmonized-etl-      │  harmonization) their harmonized rows rebuilt in their own
+          │  pipeline             │  consent partitions; a failure halts here, before the merge
           └───────────┬───────────┘
                       ▼
           ┌───────────────────────┐
@@ -472,7 +479,7 @@ prints them, and the [end-of-run report](#end-of-run-report) lists them with the
 **Runs:** once per unprocessed study, **always concurrently**: at most `STUDY_CONCURRENCY`
 (default 5) at a time, whatever `PARALLEL_STUDY_LOADS` says — the generator only reads the
 participant DB, so the write-contention reasons for loading SSTRs one at a time do not apply.
-Receives `PREFLIGHT_ONLY`, `SKIP_ANALYSIS` and a per-study `JOB_TIMEOUT_SECONDS`.
+Receives `PREFLIGHT_ONLY`, `SKIP_ANALYSIS`, and per study `JOB_TIMEOUT_SECONDS` and `REMOVE_HARMONIZATIONS`.
 
 - **Largest first.** Studies start in decreasing order of decoded data size (summed from the
   Resolve-studies listing), so the longest builds do not trail the stage alone.
@@ -529,6 +536,13 @@ the migration's `split-allconcepts` writes to, and which other sources will writ
   report records it as a `STALE_CLEANUP_SKIPPED` warning and in its metrics: `staleCleanupSkipped`
   (`true`) and `staleFilesKept` (the stale files left in place). `staleFilesRemoved` lists what
   was deleted when cleanup ran.
+- **Harmonized files are removed only when the study is no longer marked.** The orchestrator passes
+  `REMOVE_HARMONIZATIONS`: the harmonizations managed inputs do not mark the study for (blank when
+  the study has no managed-inputs row). Those harmonizations' files
+  (`{study_id}_allConcepts_c{code}_dcc.csv`) are removed from every consent folder, listed as
+  `harmonizedFilesRemoved` (`HARMONIZED_OUTPUT_REMOVED`, info). A marked study's harmonized files are
+  left alone: [Harmonized Data Sets](#harmonized-data-sets) rewrites them, and the merge includes
+  whatever is there.
 - An invalid `STUDY_ID` (not `phs` + 6 digits) is rejected before anything runs (`BAD_STUDY_ID`).
 - Besides `rowsPerConsent`, the report's `participantsPerConsent` counts the distinct participants
   written to each consent group's file (keyed `c1`, `c2`, ...), for the [QA](#stage-12-qa-pipeline-counts).
@@ -542,6 +556,28 @@ The stage runs every study (unless `CONTINUE_ON_STUDY_FAILURE` is off), prints a
 summary, and **fails the build before Merge AllConcepts** if any study failed. A merged file
 built while a study is missing or half-written would silently lack its rows. Fix the study
 and re-run it with `STUDY_ID`; its files are simply overwritten.
+
+---
+
+## Harmonized Data Sets
+
+**Job:** `harmonized-etl-pipeline` ([`Jenkinsfile.harmonized`](../Jenkinsfile.harmonized)), called
+with `CALLED_BY=permanent`; see [`HARMONIZED_PIPELINE.md`](HARMONIZED_PIPELINE.md)
+**Runs:** after Stage 8, once per harmonization that a study of this run is marked for in managed
+inputs (`DCC Harmonized = Yes` for DCC). Skipped when no study is marked, under `PREFLIGHT_ONLY`,
+or with `HARMONIZED_PIPELINE_JOB` blank (the existing harmonized files are then merged as they are).
+
+The studies' harmonized rows are rebuilt **in their own consent partitions**, from their consents as
+this run just loaded them: `{DATA_ROOT}/{study_id}/allConcepts/c{code}/{study_id}_allConcepts_c{code}_dcc.csv`,
+beside the generator's file. A re-consented participant's harmonized rows move with them; a consent
+group left without any loses its file. No other study's partitions are touched. The merge then joins
+both sources per consent folder, so the manifest publishes harmonized data with the study's consents.
+
+A failure fails the build **before Merge AllConcepts**, as Stage 8 does. The child pipeline's
+artifacts (with its per-study outcomes, `study-outcomes/harmonized-<id>.tsv`) are copied to
+`downstream-artifacts/harmonized/<id>/`, and the end-of-run report lists the stage when it was
+called (`attempted.txt` there marks that, so a child that failed before its job's report is listed
+too). The child keeps the harmonization's source already loaded ([`HARMONIZED_PIPELINE.md`](HARMONIZED_PIPELINE.md#stage-load-harmonized-source)).
 
 ---
 
@@ -878,6 +914,7 @@ Data paths below are under `s3://bdc-etl-data-d0d6191/avillach-73-bdcatalyst-etl
 | `ALL_CONCEPTS_JOB` | `generate-global-all-concepts` | Global AllConcepts runner job |
 | `ALL_CONCEPTS_OUTPUT` | `…/global_allconcepts/` | Output location for global AllConcepts (must be `s3://`) |
 | `VCF_INDEXES_JOB` | `create-vcf-indexes` | VCF index runner job |
+| `HARMONIZED_PIPELINE_JOB` | `harmonized-etl-pipeline` | Called for the run's studies marked for a harmonization ([Harmonized Data Sets](#harmonized-data-sets)); blank skips it |
 | `VCF_INDEXES_OUTPUT` | `…/vcf_indexes/` | Output location for VCF indexes (must be `s3://`) |
 | `ALL_CONCEPTS_GENERATOR_JOB` | `all-concepts-data-generator` | Per-study allConcepts runner job |
 | `DECODED_DATA_DIR` | `decoded_data` | Decoded data folder, relative to `{DATA_ROOT}/{study_id}/` |

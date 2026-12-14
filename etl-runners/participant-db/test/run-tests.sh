@@ -1,9 +1,10 @@
 #!/bin/bash
 #
-# Tests for the participant database scripts (lib.sh, start.sh, backup.sh, ../common/require-db.sh).
+# Tests for the participant database scripts (lib.sh, start.sh, backup.sh, harmonized-load.sh,
+# ../common/require-db.sh).
 #
 #   plan_*    the start decision table (plan_start), exhaustively, with no stubs
-#   start_*, backup_*, require_*
+#   start_*, backup_*, require_*, hrmn_*
 #             the scripts end to end against stubs/docker and stubs/aws, which simulate the
 #             Postgres container and a versioned S3 bucket in a temp directory
 #
@@ -977,10 +978,155 @@ require_fails_when_the_container_is_down() {
     expect_out "is down"
 }
 
+# ---------------------------------------------------------------------------- harmonized-load.sh
+
+HRMN_URI="s3://bdc-etl-data-d0d6191/x/dcc_harmonized/DCC_harmonized_backup.sql"
+given_dump() { mkdir -p "$STUB_STATE/s3/x/dcc_harmonized/DCC_harmonized_backup.sql"
+               echo "-- dump" > "$STUB_STATE/s3/x/dcc_harmonized/DCC_harmonized_backup.sql/content"
+               echo "${1:-4242} x" > "$STUB_STATE/s3/x/dcc_harmonized/DCC_harmonized_backup.sql/meta"; }
+given_loaded() { echo t > "$STUB_STATE/hrmn_loaded"; echo "$HRMN_URI $1" > "$STUB_STATE/hrmn_state"; }
+run_hrmn() { touch_log; RC=0; OUT=$("$PDB/harmonized-load.sh" test "${1:-dcc}" "${2:-$HRMN_URI}" 2>&1) || RC=$?; }
+psql_ran() { grep -qF -- "$1" "$STUB_STATE/psql.log"; }
+
+hrmn_loads_a_new_dump_and_swaps_it_in_one_transaction() {
+    given_running_db; given_dump
+    run_hrmn
+    expect_rc 0
+    expect_out "Loaded $HRMN_URI (version v1) into etl_db.harmonized_dcc"
+    check [ "$(cat "$STUB_STATE/staged/dump")" == "-- dump" ]
+    # Ownership and grants are dropped, COPY data is not.
+    check grep -q 'OWNER TO' "$STUB_STATE/staged/filter.awk"
+    check psql_ran "CREATE DATABASE harmonized_dcc_restore"
+    check psql_ran "INSERT INTO harmonized_dcc._load_state (dump_uri, version_id) VALUES ('$HRMN_URI', 'v1')"
+    check psql_ran "--single-transaction -c DROP SCHEMA IF EXISTS harmonized_dcc CASCADE -f /tmp/hrmn-load-dcc/schema.sql -c GRANT USAGE ON SCHEMA harmonized_dcc TO hpds_etl"
+    # The scratch database is dropped on the way out.
+    check [ "$(grep -c 'DROP DATABASE IF EXISTS harmonized_dcc_restore' "$STUB_STATE/psql.log")" -ge 2 ]
+}
+
+hrmn_downloads_the_version_it_checked() {
+    given_running_db; given_dump
+    run_hrmn
+    expect_rc 0
+    check grep -qF -- "s3api get-object --bucket bdc-etl-data-d0d6191 --key x/dcc_harmonized/DCC_harmonized_backup.sql --version-id v1" "$STUB_STATE/aws.log"
+    echo None > "$STUB_STATE/dump_version"; : > "$STUB_STATE/aws.log"
+    run_hrmn
+    expect_rc 0
+    check grep -qF -- '--if-match "etag9"' "$STUB_STATE/aws.log"
+}
+
+hrmn_a_failed_download_stops_before_the_restore() {
+    given_running_db; given_dump; echo DCC_harmonized > "$STUB_STATE/get_error_key"
+    run_hrmn
+    expect_rc 1
+    expect_out "download of $HRMN_URI version v1 failed"
+    refute psql_ran "awk -f"
+}
+
+hrmn_keep_loaded_keeps_another_dump() {
+    given_running_db; given_dump
+    echo t > "$STUB_STATE/hrmn_loaded"; echo "s3://b/new/release.sql v7" > "$STUB_STATE/hrmn_state"
+    KEEP_LOADED=true run_hrmn
+    expect_rc 0
+    expect_out "holds s3://b/new/release.sql (version v7), not $HRMN_URI: keeping it"
+    refute psql_ran "CREATE DATABASE"
+    # Nothing loaded yet, or the same dump at a newer version: it loads.
+    given_loaded v0; : > "$STUB_STATE/psql.log"
+    KEEP_LOADED=true run_hrmn
+    expect_rc 0
+    check psql_ran "CREATE DATABASE harmonized_dcc_restore"
+    # FORCE loads the named dump over another.
+    echo "s3://b/new/release.sql v7" > "$STUB_STATE/hrmn_state"; : > "$STUB_STATE/psql.log"
+    KEEP_LOADED=true FORCE=true run_hrmn
+    expect_rc 0
+    check psql_ran "CREATE DATABASE harmonized_dcc_restore"
+}
+
+hrmn_does_nothing_when_that_version_is_loaded() {
+    given_running_db; given_dump; given_loaded v1
+    run_hrmn
+    expect_rc 0
+    expect_out "already holds $HRMN_URI version v1: nothing to do"
+    refute psql_ran "CREATE DATABASE"
+}
+
+hrmn_loads_a_newer_version_and_force_reloads_the_same() {
+    given_running_db; given_dump; given_loaded v0
+    run_hrmn
+    expect_rc 0
+    expect_out "currently: $HRMN_URI v0"
+    given_loaded v1; : > "$STUB_STATE/psql.log"
+    FORCE=true run_hrmn
+    expect_rc 0
+    check psql_ran "CREATE DATABASE harmonized_dcc_restore"
+}
+
+hrmn_uses_the_etag_on_an_unversioned_bucket() {
+    given_running_db; given_dump; echo None > "$STUB_STATE/dump_version"
+    run_hrmn
+    expect_rc 0
+    check psql_ran "VALUES ('$HRMN_URI', 'etag-etag9')"
+}
+
+hrmn_restores_a_custom_format_dump_with_pg_restore() {
+    given_running_db; given_dump; echo PGDMP > "$STUB_STATE/dump_format"
+    run_hrmn
+    expect_rc 0
+    expect_out "(custom format)"
+    check grep -q 'pg_restore --no-owner --no-privileges --exit-on-error -d harmonized_dcc_restore' "$STUB_STATE/docker.log"
+}
+
+hrmn_fails_on_a_short_download() {
+    given_running_db; given_dump 5000
+    run_hrmn
+    expect_rc 1
+    expect_out "staged dump is 4242 bytes"
+    refute psql_ran "--single-transaction"
+}
+
+hrmn_a_failed_swap_leaves_the_schema_unchanged() {
+    given_running_db; given_dump; echo 1 > "$STUB_STATE/hrmn_swap_rc"
+    run_hrmn
+    expect_rc 1
+    expect_out "the schema there is unchanged"
+    check [ "$(grep -c 'DROP DATABASE IF EXISTS harmonized_dcc_restore' "$STUB_STATE/psql.log")" -ge 2 ]
+}
+
+hrmn_a_failed_restore_stops_before_the_swap() {
+    given_running_db; given_dump; echo 3 > "$STUB_STATE/hrmn_restore_rc"
+    run_hrmn
+    expect_rc 1
+    expect_out "restoring $HRMN_URI failed"
+    refute psql_ran "--single-transaction"
+}
+
+hrmn_needs_the_database_up() {
+    given_running_db; given_dump; echo false > "$STUB_STATE/running"
+    run_hrmn
+    expect_rc 1
+    expect_out "run participant-db-start first"
+}
+
+hrmn_rejects_a_bad_id_or_uri() {
+    given_running_db; given_dump
+    run_hrmn "DCC;drop"
+    expect_rc 1
+    expect_out "harmonization id must be"
+    run_hrmn dcc "/local/dump.sql"
+    expect_rc 1
+    expect_out "must be an s3://"
+}
+
+hrmn_fails_on_a_missing_dump() {
+    given_running_db
+    run_hrmn
+    expect_rc 1
+    expect_out "cannot read $HRMN_URI"
+}
+
 # ---------------------------------------------------------------------------- run
 
 echo "participant-db tests"
-for t in $(declare -F | awk '{print $3}' | grep -E '^(plan|start|backup|require)_'); do
+for t in $(declare -F | awk '{print $3}' | grep -E '^(plan|start|backup|require|hrmn)_'); do
     run_test "$t"
 done
 echo ""

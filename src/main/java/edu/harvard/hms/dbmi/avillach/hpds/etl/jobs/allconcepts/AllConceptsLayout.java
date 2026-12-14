@@ -38,4 +38,17 @@ public final class AllConceptsLayout {
     public static String consentFile(String root, String studyId, String consentLabel) {
         return studyAllConceptsDir(root, studyId) + consentLabel + "/" + consentFileName(studyId, consentLabel);
     }
+
+    /**
+     * {@code {study_id}_allConcepts_{consentLabel}_{suffix}.csv}: a harmonization's rows for the
+     * consent group, a second source in the same folder that the merge joins with the study's own.
+     */
+    public static String harmonizedFileName(String studyId, String consentLabel, String suffix) {
+        return studyId + "_allConcepts_" + consentLabel + "_" + suffix + ".csv";
+    }
+
+    /** {@code {root}/{study_id}/allConcepts/{consentLabel}/}{@link #harmonizedFileName}. */
+    public static String harmonizedFile(String root, String studyId, String consentLabel, String suffix) {
+        return studyAllConceptsDir(root, studyId) + consentLabel + "/" + harmonizedFileName(studyId, consentLabel, suffix);
+    }
 }

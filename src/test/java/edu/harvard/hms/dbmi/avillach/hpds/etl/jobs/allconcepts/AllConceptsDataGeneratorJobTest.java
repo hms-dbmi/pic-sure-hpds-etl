@@ -11,6 +11,8 @@ import edu.harvard.hms.dbmi.avillach.hpds.etl.core.job.JobExecutor;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.core.job.JobResult;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.core.report.ReportWriter;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.core.validation.Severity;
+import edu.harvard.hms.dbmi.avillach.hpds.etl.jobs.harmonized.DccHarmonization;
+import edu.harvard.hms.dbmi.avillach.hpds.etl.jobs.harmonized.Harmonizations;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.model.Consent;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.model.Participant;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.repository.ConsentRepository;
@@ -62,7 +64,8 @@ class AllConceptsDataGeneratorJobTest {
         participantRepository = mock(ParticipantRepository.class);
 
         job = new AllConceptsDataGeneratorJob(
-                ioResolver, new DelimitedReader(), consentRepository, participantRepository);
+                ioResolver, new DelimitedReader(), consentRepository, participantRepository,
+                new Harmonizations(List.of(new DccHarmonization())));
 
         EtlProperties properties = new EtlProperties();
         properties.getReports().setDir(tempDir.resolve("reports").toString());
@@ -459,6 +462,59 @@ class AllConceptsDataGeneratorJobTest {
         assertThat(result.getExitCode()).isEqualTo(ExitCode.SUCCESS);
         verify(ioResolver).exists(studyDir + "c2/" + STUDY_ID + "_allConcepts_c2.csv");
         verify(ioResolver, never()).delete(any());
+    }
+
+    /** Existing harmonized files of a study still marked for the harmonization stay: the merge includes them. */
+    @Test
+    void keeps_harmonized_files_when_no_harmonization_is_to_be_removed() {
+        String studyDir = givenHarmonizedFiles();
+
+        JobResult result = executor.run(job, params(tempDir.resolve("output").toString()), "test-marked");
+
+        verify(ioResolver, never()).delete(studyDir + "c1/" + STUDY_ID + "_allConcepts_c1_dcc.csv");
+        verify(ioResolver, never()).delete(studyDir + "c2/" + STUDY_ID + "_allConcepts_c2_dcc.csv");
+        assertThat(result.getMetrics()).containsEntry("harmonizedFilesRemoved", List.of());
+    }
+
+    @Test
+    void removes_harmonized_files_of_a_harmonization_the_study_is_no_longer_marked_for() {
+        String studyDir = givenHarmonizedFiles();
+        String dccC1 = studyDir + "c1/" + STUDY_ID + "_allConcepts_c1_dcc.csv";
+        String dccC2 = studyDir + "c2/" + STUDY_ID + "_allConcepts_c2_dcc.csv";
+        Map<String, String> p = new java.util.HashMap<>(params(tempDir.resolve("output").toString()));
+        p.put("remove-harmonizations", " dcc ,");
+
+        JobResult result = executor.run(job, p, "test-unmarked");
+
+        verify(ioResolver).delete(dccC1);
+        verify(ioResolver).delete(dccC2);
+        verify(ioResolver, never()).delete(startsWith(studyDir + "notes/"));
+        assertThat(result.getMetrics()).containsEntry("harmonizedFilesRemoved", List.of(dccC1, dccC2));
+        assertThat(result.getOutputValidation().getIssues())
+                .anyMatch(i -> i.code().equals("HARMONIZED_OUTPUT_REMOVED") && i.severity() == Severity.INFO);
+    }
+
+    /** A study with data in c1 and earlier _dcc files in c1 and c2; returns its allConcepts folder. */
+    private String givenHarmonizedFiles() {
+        setupStudyData();
+        setupMappingFile("\"datafile.csv:1\",\"µStudyµAgeµ\",\"\",\"TEXT\",\"\"\n");
+        setupDataFile("datafile.csv", "patient_id,age\nSUBJ001,25\n");
+        String studyDir = tempDir.resolve("output") + "/" + STUDY_ID + "/allConcepts/";
+        when(ioResolver.listDirectoryNames(studyDir)).thenReturn(List.of("c1", "c2", "notes"));
+        when(ioResolver.exists(studyDir + "c1/" + STUDY_ID + "_allConcepts_c1_dcc.csv")).thenReturn(true);
+        when(ioResolver.exists(studyDir + "c2/" + STUDY_ID + "_allConcepts_c2_dcc.csv")).thenReturn(true);
+        return studyDir;
+    }
+
+    @Test
+    void an_unknown_harmonization_to_remove_is_rejected() {
+        Map<String, String> p = new java.util.HashMap<>(params(tempDir.resolve("output").toString()));
+        p.put("remove-harmonizations", "dmc");
+
+        JobResult result = executor.run(job, p, "test-unknown");
+
+        assertThat(result.getExitCode()).isEqualTo(ExitCode.VALIDATION_FAILED);
+        assertThat(result.getInputValidation().getIssues()).anyMatch(i -> i.code().equals("UNKNOWN_HARMONIZATION"));
     }
 
     @Test
