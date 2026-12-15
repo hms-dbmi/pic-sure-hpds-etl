@@ -1159,7 +1159,10 @@ class AdaptAllConceptsForCsvLoaderJobTest {
         assertThat(run("shared-roots", "a, ,b").issueCodes()).contains("BAD_SHARED_ROOTS");
         assertThat(run("shared-roots", "_consents").issueCodes()).contains("BAD_SHARED_ROOTS");
         assertThat(run("shared-roots", "a, _x").issueCodes()).contains("BAD_SHARED_ROOTS");
+        assertThat(run("shared-roots", "phs999999").issueCodes()).contains("BAD_SHARED_ROOTS");
+        assertThat(run("shared-roots", "Harmonized").issueCodes()).contains("BAD_SHARED_ROOTS");
+        assertThat(run("shared-roots", "a b,Harmonized").issueCodes()).contains("BAD_SHARED_ROOTS");
         assertThat(src.opened).isEmpty();
-        assertThat(run("shared-roots", "a,b").exit()).isZero();
+        assertThat(run("shared-roots", "a b,c d").exit()).isZero();
     }
 }

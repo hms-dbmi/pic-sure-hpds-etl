@@ -563,7 +563,7 @@ test_shared_roots_reach_the_job_through_jenkins_and_terraform_and_a_missing_para
 
 test_the_job_refuses_a_bad_shared_roots_value_with_exit_2() {
     RC=0
-    OUT_TEXT=$(ETL_REPORTS_DIR="$T/r" java -jar "$JAR" --job=adapt-allconcepts-csvloader --run-id=bad-roots --shared-roots="a,,b" \
+    OUT_TEXT=$(ETL_REPORTS_DIR="$T/r" java -jar "$JAR" --job=adapt-allconcepts-csvloader --run-id=bad-roots --shared-roots="a b,,c d" \
         --manifest="$VECTOR/inputs/allConcepts_manifest.csv" --output="$T/o" 2>&1) || RC=$?
     expect_rc 2
     expect_eq "$(jq -r '[.inputValidation.issues[].code] | join(",")' "$T/r/adapt-allconcepts-csvloader-bad-roots.json")" BAD_SHARED_ROOTS

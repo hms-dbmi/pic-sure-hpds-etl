@@ -67,7 +67,7 @@ record AdapterOptions(Set<String> studies, double maxRejectFraction, Set<String>
         return new AdapterOptions(studies, fraction, codes, refuse, dropForeign, dropConsents, sharedRoots, identity.isEmpty() ? null : identity);
     }
 
-    /** The trimmed names of {@code --shared-roots}; an empty entry or a name starting with {@code _} (a reserved global node) is an error. */
+    /** The trimmed names of {@code --shared-roots}; an empty entry, a name starting with {@code _} (a reserved global node) or a name that looks like a study id is an error. */
     private static Set<String> sharedRoots(JobContext ctx, ValidationReport report) {
         Set<String> out = new LinkedHashSet<>();
         String raw = ctx.get("shared-roots", "");
@@ -81,6 +81,9 @@ record AdapterOptions(Set<String> studies, double maxRejectFraction, Set<String>
             } else if (v.startsWith("_")) {
                 report.error("BAD_SHARED_ROOTS", "shared-roots holds '" + v + "', which starts with _ (reserved for the global nodes)",
                         "--shared-roots");
+            } else if (AllConceptsManifestReader.STUDY_TOKEN.matcher(v).matches()) {
+                report.error("BAD_SHARED_ROOTS", "shared-roots holds '" + v + "', which looks like a study id; a name must contain a "
+                        + "character outside [A-Za-z0-9._]", "--shared-roots");
             } else {
                 out.add(v);
             }

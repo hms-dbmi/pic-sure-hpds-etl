@@ -127,7 +127,8 @@ public class AdaptAllConceptsForCsvLoaderJob extends AbstractJob<AdaptAllConcept
                                 + "participant, not by study; drop NEVER loads the rows", "reject"),
                         ParamSpec.optional("shared-roots", "Comma list of first-node names of trees shared by all studies, such as "
                                 + "harmonized variables: a data row under one stays in a study partition (the patient must hold its "
-                                + "consent) instead of being a foreign-study row (default none)", "DCC Harmonized data set"),
+                                + "consent) instead of being a foreign-study row; a name must not look like a study id (it must contain a character "
+                                + "outside [A-Za-z0-9._]) (default none)", "DCC Harmonized data set"),
                         ParamSpec.optional("unmatched-consent-rows", "reject (default): a global _consents row naming no manifest "
                                 + "partition is rejected (CONSENT_NOT_IN_MANIFEST); drop: it is not written, not counted as rejected, "
                                 + "and a warning lists the consents. A stopgap, for example for consent code 0", "reject"),
