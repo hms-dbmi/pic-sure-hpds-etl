@@ -24,6 +24,9 @@
 //                         patient-level; the run ends UNSTABLE whenever such a row was written
 //   --foreign-study-rows  reject (default) | drop: STOPGAP, a data row under another study's tree is dropped with a warning
 //                         instead of rejected (never loaded either way)
+//   --shared-roots        SHARED_ROOTS: comma list of first-node names of trees shared by all studies (default DCC Harmonized data set); a data
+//                         row under one stays in a study partition, where the patient must still hold the partition's consent, instead of
+//                         being a foreign-study row. Blank passes no flag: every such row is then a foreign-study row
 //   --unmatched-consent-rows  reject (default) | drop: STOPGAP, a global _consents row naming no manifest partition
 //                         (for example consent code 0) is dropped with a warning instead of rejected
 //
@@ -78,6 +81,8 @@ pipeline {
                description: '--foreign-study-rows: what to do with a data row whose first node is another study than its partition (the generator selects rows by participant, not by study, so a participant in two studies drags the other study\'s rows in). reject: counted as STUDY_PARTITION_MISMATCH and fails the run unless MAX_REJECT_FRACTION allows it. drop: a STOPGAP, counted as dropped with a warning per partition (UNSTABLE build). Either way the rows are NEVER loaded.')
         choice(name: 'UNMATCHED_CONSENT_ROWS', choices: ['reject', 'drop'],
                description: '--unmatched-consent-rows: what to do with a global _consents row naming no partition of the manifest (for example consent code 0 = no consent). reject: counted as CONSENT_NOT_IN_MANIFEST. drop: a STOPGAP, counted as dropped with a warning (UNSTABLE build). Either way the rows are NEVER loaded.')
+        string(name: 'SHARED_ROOTS', defaultValue: 'DCC Harmonized data set',
+               description: '--shared-roots: comma-separated first-node names of trees shared by all studies (the DCC harmonized variables appended to each consent group file). A data row under one stays in the study partition and needs the partition\'s consent; it is not a foreign-study row. Blank: none, every such row is foreign.')
         string(name: 'RUN_ID', defaultValue: '',
                description: 'Correlation id. Blank derives one from BUILD_NUMBER. When set, it must be unique among running builds: it names the terraform state of the run.')
         string(name: 'INSTANCE_TYPE', defaultValue: 'c5.xlarge',
@@ -109,6 +114,8 @@ pipeline {
         TF_VAR_identity_studies          = "${params.IDENTITY_STUDIES.trim()}"
         TF_VAR_foreign_study_rows        = "${params.FOREIGN_STUDY_ROWS}"
         TF_VAR_unmatched_consent_rows    = "${params.UNMATCHED_CONSENT_ROWS}"
+        // null on the first build after this parameter was added: Jenkins has not registered it yet
+        TF_VAR_shared_roots              = "${params.SHARED_ROOTS == null ? 'DCC Harmonized data set' : params.SHARED_ROOTS.trim()}"
         TF_VAR_instance_type             = "${params.INSTANCE_TYPE.trim()}"
         TF_VAR_root_volume_size          = "${params.ROOT_VOLUME_GB.trim()}"
 

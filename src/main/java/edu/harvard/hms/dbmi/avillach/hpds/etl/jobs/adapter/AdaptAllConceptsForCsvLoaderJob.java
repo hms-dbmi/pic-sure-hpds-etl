@@ -125,6 +125,9 @@ public class AdaptAllConceptsForCsvLoaderJob extends AbstractJob<AdaptAllConcept
                                 + "(STUDY_PARTITION_MISMATCH); drop: it is not written, not counted as rejected, and each partition "
                                 + "gets a warning with the foreign study nodes. A stopgap for a generator that selects rows by "
                                 + "participant, not by study; drop NEVER loads the rows", "reject"),
+                        ParamSpec.optional("shared-roots", "Comma list of first-node names of trees shared by all studies, such as "
+                                + "harmonized variables: a data row under one stays in a study partition (the patient must hold its "
+                                + "consent) instead of being a foreign-study row (default none)", "DCC Harmonized data set"),
                         ParamSpec.optional("unmatched-consent-rows", "reject (default): a global _consents row naming no manifest "
                                 + "partition is rejected (CONSENT_NOT_IN_MANIFEST); drop: it is not written, not counted as rejected, "
                                 + "and a warning lists the consents. A stopgap, for example for consent code 0", "reject"),
@@ -165,10 +168,11 @@ public class AdaptAllConceptsForCsvLoaderJob extends AbstractJob<AdaptAllConcept
         String output = ctx.require("output");
         String outputDir = output.endsWith("/") ? output : output + "/";
         log.info("zero-timestamps=blank multi-study-ids={} max-reject-fraction={} studies={} allow-consent-codes={} "
-                        + "foreign-study-rows={} unmatched-consent-rows={} identity-studies={}",
+                        + "foreign-study-rows={} unmatched-consent-rows={} shared-roots={} identity-studies={}",
                 options.refuseMultiStudy() ? "refuse" : "copy", options.maxRejectFraction(),
                 options.studies().isEmpty() ? "all" : options.studies(), options.allowCodes(),
                 options.dropForeignStudyRows() ? "drop" : "reject", options.dropUnmatchedConsentRows() ? "drop" : "reject",
+                options.sharedRoots().isEmpty() ? "none" : options.sharedRoots(),
                 options.identityStudies() == null ? "none" : options.identityStudies());
 
         // --- the manifest, pinned to the version read now ---------------------------------------------------------

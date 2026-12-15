@@ -1068,4 +1068,98 @@ class AdaptAllConceptsForCsvLoaderJobTest {
         assertThat(r.at("/partitions/0/foreignStudyNodes/(other)").asInt()).isEqualTo(5);
         assertThat(r.at("/rows/balanced").asBoolean()).isTrue();
     }
+
+    // ------------------------------------------------------------------------------------------------ shared roots
+
+    private static final String HARM = "\\DCC Harmonized data set\\lab\\hgt\\";
+    private static final String HARM_ROOT = "DCC Harmonized data set";
+
+    /** Patient 1 holds phs000000.c1, patient 2 holds nothing; the partition has an own row and a harmonized row of each. */
+    void withSharedRootRows() {
+        file("global", "global.csv", lines(q(1, C, "", "phs000000.c1", 0)));
+        file("phs000000.c1", "c1.csv", lines(q(1, AGE0, "40", "", 0), q(1, HARM, "170", "", 0), q(2, HARM, "171", "", 0),
+                q(1, "µphs999999µdemoµageµ", "43", "", 0)));
+        publishManifest();
+    }
+
+    @Test
+    void without_shared_roots_a_harmonized_row_is_a_foreign_study_row() throws IOException {
+        withSharedRootRows();
+
+        Outcome o = run("foreign-study-rows", "drop", "max-reject-fraction", "1");
+
+        assertThat(o.exit()).as(o.message()).isEqualTo(ExitCode.SUCCESS_WITH_WARNINGS.code());
+        JsonNode r = AdapterTestSupport.json(out.resolve("report.json"));
+        assertThat(r.at("/options/sharedRoots").isArray()).isTrue();
+        assertThat(r.at("/options/sharedRoots").size()).isZero();
+        assertThat(r.at("/droppedDetail/foreignStudy").asInt()).isEqualTo(3);
+        assertThat(r.at("/partitions/0/foreignStudyNodes/" + HARM_ROOT).asInt()).isEqualTo(2);
+        assertThat(r.at("/partitions/0/sharedRootRows").size()).isZero();
+        assertThat(r.at("/sharedRootRows").size()).isZero();
+        assertThat(r.at("/rows/written").asInt()).isEqualTo(2);
+        assertThat(AdapterTestSupport.outputRows(out)).doesNotContain(q("phs000000.c1", 1, HARM, "170", "", ""));
+    }
+
+    @Test
+    void a_shared_root_row_of_a_consented_patient_is_written_and_counted_per_root() throws IOException {
+        withSharedRootRows();
+
+        Outcome o = run("shared-roots", " " + HARM_ROOT + " ,Other Tree", "foreign-study-rows", "drop", "max-reject-fraction", "1");
+
+        assertThat(o.exit()).as(o.message()).isEqualTo(ExitCode.SUCCESS_WITH_WARNINGS.code());
+        assertThat(AdapterTestSupport.outputRows(out)).containsExactlyInAnyOrder(q("global", 1, C, "", "phs000000.c1", ""),
+                q("phs000000.c1", 1, AGE0, "40", "", ""), q("phs000000.c1", 1, HARM, "170", "", ""));
+        JsonNode r = AdapterTestSupport.json(out.resolve("report.json"));
+        assertThat(r.at("/options/sharedRoots").toString()).isEqualTo("[\"" + HARM_ROOT + "\",\"Other Tree\"]");
+        assertThat(r.at("/partitions/0/sharedRootRows").toString()).isEqualTo("{\"" + HARM_ROOT + "\":1}");
+        assertThat(r.at("/sharedRootRows").toString()).isEqualTo("{\"" + HARM_ROOT + "\":1}");
+        assertThat(r.at("/rows/written").asInt()).isEqualTo(3); // the shared-root row counts as written, as any other
+        assertThat(r.at("/partitions/0/rows").asInt()).isEqualTo(2);
+        assertThat(r.at("/rows/balanced").asBoolean()).isTrue();
+        assertThat(r.at("/rejects/byCode").toString()).isEqualTo("{\"DATA_ROW_WITHOUT_CONSENT\":1}");
+        assertThat(r.at("/droppedDetail/foreignStudy").asInt()).isEqualTo(1); // the phs999999 row stays foreign
+        assertThat(r.at("/partitions/0/foreignStudyNodes").toString()).isEqualTo("{\"phs999999\":1}");
+        assertThat(r.at("/partitions/0/patients").asInt()).isEqualTo(1);
+        assertThat(AdapterTestSupport.contractProblems(out)).isEmpty();
+        JsonNode m = AdapterTestSupport.json(out.resolve("split_manifest.json"));
+        assertThat(m.at("/options/sharedRoots/0").asText()).isEqualTo(HARM_ROOT);
+    }
+
+    @Test
+    void a_shared_root_row_of_a_patient_without_the_partitions_consent_is_still_rejected() throws IOException {
+        withSharedRootRows();
+
+        Outcome o = run("shared-roots", HARM_ROOT, "foreign-study-rows", "drop", "max-reject-fraction", "1");
+
+        assertThat(o.exit()).as(o.message()).isEqualTo(ExitCode.SUCCESS_WITH_WARNINGS.code());
+        JsonNode r = AdapterTestSupport.json(out.resolve("report.json"));
+        assertThat(r.at("/rejects/byCode/DATA_ROW_WITHOUT_CONSENT").asInt()).isEqualTo(1);
+        assertThat(rejectRecords(out.resolve("rejects/phs000000.c1.csv"))).hasSize(1)
+                .allMatch(l -> l.startsWith("\"DATA_ROW_WITHOUT_CONSENT\",") && l.contains("171"));
+    }
+
+    @Test
+    void a_shared_root_does_not_change_the_global_file() throws IOException {
+        file("global", "global.csv", lines(q(1, C, "", "phs000000.c1", 0), q(1, HARM, "170", "", 0)));
+        file("phs000000.c1", "c1.csv", lines(q(1, AGE0, "40", "", 0)));
+        publishManifest();
+
+        Outcome o = run("shared-roots", HARM_ROOT, "max-reject-fraction", "1");
+
+        assertThat(o.exit()).as(o.message()).isZero();
+        JsonNode r = AdapterTestSupport.json(out.resolve("report.json"));
+        assertThat(r.at("/rejects/byCode").toString()).isEqualTo("{\"UNKNOWN_GLOBAL_PATH\":1}");
+        assertThat(r.at("/sharedRootRows").size()).isZero();
+    }
+
+    @Test
+    void shared_roots_accept_no_empty_entry_and_no_reserved_name() {
+        simple();
+        assertThat(run("shared-roots", "a,,b").issueCodes()).contains("BAD_SHARED_ROOTS");
+        assertThat(run("shared-roots", "a, ,b").issueCodes()).contains("BAD_SHARED_ROOTS");
+        assertThat(run("shared-roots", "_consents").issueCodes()).contains("BAD_SHARED_ROOTS");
+        assertThat(run("shared-roots", "a, _x").issueCodes()).contains("BAD_SHARED_ROOTS");
+        assertThat(src.opened).isEmpty();
+        assertThat(run("shared-roots", "a,b").exit()).isZero();
+    }
 }

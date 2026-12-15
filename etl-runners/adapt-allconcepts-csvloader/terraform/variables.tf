@@ -157,6 +157,12 @@ variable "unmatched_consent_rows" {
   }
 }
 
+variable "shared_roots" {
+  type        = string
+  default     = ""
+  description = "--shared-roots: comma-separated first-node names of trees shared by all studies; a data row under one stays in a study partition (the patient must hold its consent) instead of being a foreign-study row. Blank passes no flag."
+}
+
 variable "image_tar" {
   type        = string
   default     = "hpds-etl-runner.tar.gz"

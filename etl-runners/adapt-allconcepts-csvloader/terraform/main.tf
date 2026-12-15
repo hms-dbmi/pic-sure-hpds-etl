@@ -44,6 +44,7 @@ module "etl_runner" {
       zero_timestamps        = "blank"
     },
     var.studies != "" ? { studies = var.studies } : {},
+    var.shared_roots != "" ? { shared_roots = var.shared_roots } : {},
     var.allow_consent_codes != "" ? { allow_consent_codes = var.allow_consent_codes } : {},
     var.identity_studies != "none" ? { identity_studies = var.identity_studies } : {}
   )

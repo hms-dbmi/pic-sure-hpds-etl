@@ -78,6 +78,7 @@ final class SplitManifestWriter {
         m.put("failures", meta.failures());
         m.putAll(common(meta, e));
         m.put("droppedDetail", droppedTotals(e));
+        m.put("sharedRootRows", sharedRootTotals(e));
         Map<String, Object> ts = new LinkedHashMap<>();
         ts.put("convertedFromIso", e.timestampsConverted);
         ts.put("writtenEmptyBecauseZero", e.timestampsBlanked);
@@ -129,6 +130,7 @@ final class SplitManifestWriter {
             entry.put("rejectedByCode", t.rejectedByCode);
             entry.put("dropped", t.droppedDetail());
             entry.put("foreignStudyNodes", t.foreignStudyNodes);
+            entry.put("sharedRootRows", t.sharedRootRows);
             entry.put("balanced", t.balanced());
             partitions.add(entry);
         }
@@ -164,6 +166,7 @@ final class SplitManifestWriter {
         opts.put("foreignStudyRows", meta.options().dropForeignStudyRows() ? "drop" : "reject");
         opts.put("unmatchedConsentRows", meta.options().dropUnmatchedConsentRows() ? "drop" : "reject");
         opts.put("zeroTimestamps", "blank");
+        opts.put("sharedRoots", meta.options().sharedRoots());
         m.put("options", opts);
         Map<String, Object> rows = new LinkedHashMap<>();
         rows.put("input", e.totalInput());
@@ -231,6 +234,14 @@ final class SplitManifestWriter {
             all.consentNotInManifest += t.consentNotInManifest;
         }
         return all.droppedDetail();
+    }
+
+    private static Map<String, Long> sharedRootTotals(AdaptationEngine e) {
+        Map<String, Long> out = new TreeMap<>();
+        for (Tally t : e.parts) {
+            t.sharedRootRows.forEach((k, v) -> out.merge(k, v, Long::sum));
+        }
+        return out;
     }
 
     static void write(ObjectMapper mapper, Path file, Map<String, Object> document) throws IOException {
