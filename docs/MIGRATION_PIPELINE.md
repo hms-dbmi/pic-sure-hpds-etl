@@ -745,7 +745,7 @@ Data paths below are under `s3://bdc-etl-data-d0d6191/avillach-73-bdcatalyst-etl
 | `PARTICIPANTS_MIGRATION_JOB` | `participants-migration` | Participants runner job |
 | `SPLIT_ALLCONCEPTS_JOB` | `split-allconcepts` | Split runner job |
 | `ALL_CONCEPTS_JOB` | `generate-global-all-concepts` | Global AllConcepts runner job |
-| `ALL_CONCEPTS_OUTPUT` | (blank) | Output for global AllConcepts (`s3://`); blank is `{DATA_ROOT}/global/` |
+| `ALL_CONCEPTS_OUTPUT` | (blank) | Output for global AllConcepts (`s3://`); blank is `{DATA_ROOT}/_global/` |
 | `VCF_INDEXES_JOB` | `create-vcf-indexes` | VCF index runner job |
 | `VCF_INDEXES_OUTPUT` | `…/__migration__/vcf_indexes/` | Output for VCF indexes (must be `s3://`) |
 | `HARMONIZED_PIPELINE_JOB` | `harmonized-etl-pipeline` | Puts harmonized rows back in the migrated studies' partitions ([Harmonized Data Sets](#harmonized-data-sets)); blank skips it |

@@ -95,7 +95,7 @@ pipeline {
         string(name: 'ALLCONCEPTS_MANIFEST_JOB', defaultValue: 'generate-allconcepts-manifest',
                description: 'Standalone only: Jenkins job that writes the versioned allConcepts_manifest.csv at DATA_ROOT')
         string(name: 'ALL_CONCEPTS_OUTPUT', defaultValue: '',
-               description: 'Standalone only: where global_AllConcepts.csv is, for the manifest\'s _global row (as the permanent pipeline writes it). Blank: {DATA_ROOT}/global/.')
+               description: 'Standalone only: where global_AllConcepts.csv is, for the manifest\'s _global row (as the permanent pipeline writes it). Blank: {DATA_ROOT}/_global/.')
         string(name: 'DB_START_JOB', defaultValue: 'participant-db-start',
                description: 'Standalone only: Jenkins job that runs etl-runners/participant-db/Jenkinsfile.start (only reads it here: no run id, nothing replaced)')
         choice(name: 'ENV', choices: ['development'],

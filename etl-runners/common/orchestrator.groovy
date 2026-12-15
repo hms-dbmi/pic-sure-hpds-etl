@@ -905,10 +905,10 @@ static Map harmonizations() {
     return [dcc: [column: 'DCC Harmonized', dir: 'dcc_harmonized', dump: 'DCC_harmonized_backup.sql']]
 }
 
-// Where global_AllConcepts.csv is written and read: ALL_CONCEPTS_OUTPUT, or {DATA_ROOT}/global/ when
+// Where global_AllConcepts.csv is written and read: ALL_CONCEPTS_OUTPUT, or {DATA_ROOT}/_global/ when
 // that is blank.
 def globalAllConceptsOutput() {
-    return params.ALL_CONCEPTS_OUTPUT?.trim() ?: "${params.DATA_ROOT.trim().replaceAll('/+$', '')}/global/"
+    return params.ALL_CONCEPTS_OUTPUT?.trim() ?: "${params.DATA_ROOT.trim().replaceAll('/+$', '')}/_global/"
 }
 
 // The harmonizations a study (a map with harmonizations, as readManagedInputs returns it) is not marked

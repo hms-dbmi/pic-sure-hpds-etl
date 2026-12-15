@@ -912,7 +912,7 @@ Data paths below are under `s3://bdc-etl-data-d0d6191/avillach-73-bdcatalyst-etl
 | `STUDY_CONCURRENCY` | `5` | Most per-study builds (and EC2 runners) at once, 1-50: per-study allConcepts always, the SSTR load with `PARALLEL_STUDY_LOADS`; the rest wait for a free slot |
 | `PREFLIGHT_ONLY` | `false` | Validate inputs and stop without provisioning (see [Pre-flight Only](#pre-flight-only)) |
 | `ALL_CONCEPTS_JOB` | `generate-global-all-concepts` | Global AllConcepts runner job |
-| `ALL_CONCEPTS_OUTPUT` | (blank) | Output location for global AllConcepts (`s3://`); blank is `{DATA_ROOT}/global/` |
+| `ALL_CONCEPTS_OUTPUT` | (blank) | Output location for global AllConcepts (`s3://`); blank is `{DATA_ROOT}/_global/` |
 | `VCF_INDEXES_JOB` | `create-vcf-indexes` | VCF index runner job |
 | `HARMONIZED_PIPELINE_JOB` | `harmonized-etl-pipeline` | Called for the run's studies marked for a harmonization ([Harmonized Data Sets](#harmonized-data-sets)); blank skips it |
 | `VCF_INDEXES_OUTPUT` | `…/vcf_indexes/` | Output location for VCF indexes (must be `s3://`) |

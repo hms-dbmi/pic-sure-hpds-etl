@@ -103,7 +103,7 @@ pipeline {
         string(name: 'ALL_CONCEPTS_JOB', defaultValue: 'generate-global-all-concepts',
                description: 'Jenkins job that runs the generate-global-all-concepts runner')
         string(name: 'ALL_CONCEPTS_OUTPUT', defaultValue: '',
-               description: 'Output location for global_AllConcepts.csv (s3://). Blank: {DATA_ROOT}/global/. A local path resolves inside the runner container and is destroyed with it.')
+               description: 'Output location for global_AllConcepts.csv (s3://). Blank: {DATA_ROOT}/_global/. A local path resolves inside the runner container and is destroyed with it.')
         string(name: 'VCF_INDEXES_JOB', defaultValue: 'create-vcf-indexes',
                description: 'Jenkins job that runs the create-vcf-indexes runner')
         string(name: 'VCF_INDEXES_OUTPUT', defaultValue: 's3://bdc-etl-data-d0d6191/avillach-73-bdcatalyst-etl/vcf_indexes/',
