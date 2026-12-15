@@ -12,6 +12,7 @@
 #   TF_VAR_multi_study_ids      optional  copy (default) | refuse
 #   TF_VAR_foreign_study_rows   optional  reject (default) | drop (stopgap: rows under another study's tree)
 #   TF_VAR_unmatched_consent_rows optional reject (default) | drop (stopgap: _consents naming no partition)
+#   TF_VAR_shared_roots         optional  comma-separated first-node names of shared trees kept in study partitions (default none)
 #   TF_VAR_root_volume_size     optional  GiB, must hold the whole output
 #
 # Run locally:

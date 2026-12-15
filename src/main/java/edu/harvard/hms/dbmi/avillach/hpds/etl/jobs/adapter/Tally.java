@@ -35,6 +35,8 @@ final class Tally {
     long foreignStudy;
     /** Global {@code _consents} rows naming no manifest partition, dropped by {@code --unmatched-consent-rows=drop}. */
     long consentNotInManifest;
+    /** Rows written under a {@code --shared-roots} tree, by root; they also count in {@link #written}. */
+    final Map<String, Long> sharedRootRows = new TreeMap<>();
     final Map<String, Long> rejectedByCode = new TreeMap<>();
     /** The study node (depth 1) of each dropped foreign row, with the rows under it. Distinct nodes are capped. */
     final Map<String, Long> foreignStudyNodes = new TreeMap<>();

@@ -66,6 +66,10 @@ import java.util.TreeMap;
  * study's tree as dropped instead of rejected, and {@code --unmatched-consent-rows=drop} does the same for a global
  * {@code _consents} row naming no manifest partition. Neither ever writes the row; both only change how it is accounted
  * for, so they exist to let a run publish while the generator (which selects rows by participant, not by study) is fixed.
+ *
+ * <p><b>Shared roots</b>: {@code --shared-roots} names first nodes that are not studies (a tree shared by all of them). A partition
+ * row under one passes the study check and is written like an own row: the patient must hold the partition's consent, and only
+ * the partition's data path is affected, never the global file.
  */
 final class AdaptationEngine {
 
@@ -636,7 +640,9 @@ final class AdaptationEngine {
             reject(p.name(), t, rec, check.code(), check.message());
             return;
         }
-        if (!check.segments()[0].equals(p.study())) {
+        String root = check.segments()[0];
+        boolean shared = !root.equals(p.study()) && options.sharedRoots().contains(root);
+        if (!shared && !root.equals(p.study())) {
             if (options.dropForeignStudyRows()) {
                 t.dropForeign(check.segments()[0]); // never written: it would show another study's data under this one
                 return;
@@ -652,6 +658,9 @@ final class AdaptationEngine {
         noteTimestamp();
         out.write(p.name(), check.outputLine());
         t.written++;
+        if (shared) {
+            t.sharedRootRows.merge(root, 1L, Long::sum);
+        }
     }
 
     // ------------------------------------------------------------------------------------------------ shared

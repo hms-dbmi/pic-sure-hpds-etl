@@ -40,6 +40,7 @@ either orchestrator: it is started by hand from its own Jenkins job.
 | `--identity-studies=` | none (the Jenkins job requires it: `IDENTITY_STUDIES`, an `s3://` URI or the word `none`, which passes no flag) | the generator's `global_allconcepts_identity_studies.csv` (`s3://` of a versioned bucket, or a local path): which studies each source-id row applies to. When given it decides every id row. Read by its current version id, recorded with its md5, and it must not change during the run (`IDENTITY_STUDIES_CHANGED`, exit 3); see [the report's pin](#the-identity-reports-pin). Without it an id row is kept whichever study it belongs to, so every id row written without it is counted (`report.json` `identityStudies.idRowsWrittenWithoutReport`) and the run ends `SUCCESS_WITH_WARNINGS` |
 | `--foreign-study-rows=` | `reject` | `reject`: a data row whose first node is another study than its partition's is rejected (`STUDY_PARTITION_MISMATCH`); `drop`: **stopgap**, see [Stopgap drops](#stopgap-drops-for-a-generator-bug) |
 | `--unmatched-consent-rows=` | `reject` | `reject`: a global `_consents` row naming no partition of the manifest is rejected (`CONSENT_NOT_IN_MANIFEST`); `drop`: **stopgap**, see below |
+| `--shared-roots=` | none (the Jenkins job defaults to `DCC Harmonized data set`) | comma list of first-node names of trees shared by all studies, such as the DCC harmonized variables appended to a consent group's file. A data row of a partition file under one of them is not a foreign-study row: it is written to that partition if its patient holds the partition's consent (else `DATA_ROW_WITHOUT_CONSENT`). Each entry is trimmed; an empty entry, a name starting with `_` or a name that looks like a study id (it must contain a character outside `[A-Za-z0-9._]`, so it can never equal a study) is `BAD_SHARED_ROOTS`. The global file is not affected. The report has `options.sharedRoots` and the rows written per root, in `sharedRootRows` and per partition |
 | `--zero-timestamps=` | `blank` | the only accepted value; it is a parameter so the choice shows in the logs |
 | `--work-dir=` | system temp | where the output is built before upload; needs room for the whole output |
 
@@ -164,7 +165,7 @@ says which, for every id row (those of a patient in one study too).
 
 *k* counts the studies of the whole manifest, so a patient in a study that `--studies` left out is still multi-study.
 
-A data row in a partition file is accepted only if its first path node equals the partition's study (else `STUDY_PARTITION_MISMATCH`,
+A data row in a partition file is accepted only if its first path node equals the partition's study or is one of `--shared-roots` (else `STUDY_PARTITION_MISMATCH`,
 or dropped with `--foreign-study-rows=drop`) and its patient has a `_consents` row for exactly that partition (else
 `DATA_ROW_WITHOUT_CONSENT`).
 

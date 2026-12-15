@@ -527,7 +527,7 @@ test_validate_fails_when_no_report_was_written() {
 
 test_tfvars_pin_nothing_that_jenkins_sets_as_a_tf_var() {
     local v
-    for v in instance_type root_volume_size manifest_uri output_uri studies max_reject_fraction allow_consent_codes identity_studies multi_study_ids foreign_study_rows unmatched_consent_rows \
+    for v in instance_type root_volume_size manifest_uri output_uri studies max_reject_fraction allow_consent_codes identity_studies multi_study_ids foreign_study_rows unmatched_consent_rows shared_roots \
         run_id name_suffix image_tar; do
         if grep -hE "^[[:space:]]*${v}[[:space:]]*=" "$RUNNER"/terraform/*.tfvars; then
             fail "$v is set in a .tfvars; a -var-file value would outrank the TF_VAR_$v Jenkins sets"
@@ -545,6 +545,28 @@ test_the_two_stopgap_choices_reach_the_job_through_jenkins_and_terraform() {
         grep -q "variable \"$2\"" "$RUNNER/terraform/variables.tf" || fail "variables.tf lacks $2"
         grep -qE "^[[:space:]]*$2 +=.*var\.$2" "$RUNNER/terraform/main.tf" || fail "main.tf passes no job param $2"
     done
+}
+
+test_shared_roots_reach_the_job_through_jenkins_and_terraform_and_a_missing_param_gets_the_default() {
+    grep -qE "string\(name: 'SHARED_ROOTS', defaultValue: 'DCC Harmonized data set'" "$RUNNER/Jenkinsfile" || fail "Jenkinsfile lacks the SHARED_ROOTS string parameter with its default"
+    # the first build after the parameter was added runs with params.SHARED_ROOTS null: it must not throw, and gets the default
+    grep -qF "TF_VAR_shared_roots              = \"\${params.SHARED_ROOTS == null ? 'DCC Harmonized data set' : params.SHARED_ROOTS.trim()}\"" "$RUNNER/Jenkinsfile" \
+        || fail "Jenkinsfile does not set TF_VAR_shared_roots from SHARED_ROOTS with a null-safe default"
+    awk '/^variable "shared_roots"/,/^}/' "$RUNNER/terraform/variables.tf" >"$T/var.tf"
+    grep -qE 'type +=  *string' "$T/var.tf" || fail "variables.tf lacks the string variable shared_roots"
+    grep -qE 'default +=  *""' "$T/var.tf" || fail "shared_roots must default to an empty string"
+    # added to the job params only when not blank, so the runner passes --shared-roots only for a value
+    grep -qE 'var\.shared_roots != "" \? \{ shared_roots = var\.shared_roots \} : \{\}' "$RUNNER/terraform/main.tf" \
+        || fail "main.tf must add the shared_roots job param unless the value is blank"
+    grep -q "TF_VAR_shared_roots" "$RUNNER/Makefile" || fail "Makefile does not list TF_VAR_shared_roots"
+}
+
+test_the_job_refuses_a_bad_shared_roots_value_with_exit_2() {
+    RC=0
+    OUT_TEXT=$(ETL_REPORTS_DIR="$T/r" java -jar "$JAR" --job=adapt-allconcepts-csvloader --run-id=bad-roots --shared-roots="a b,,c d" \
+        --manifest="$VECTOR/inputs/allConcepts_manifest.csv" --output="$T/o" 2>&1) || RC=$?
+    expect_rc 2
+    expect_eq "$(jq -r '[.inputValidation.issues[].code] | join(",")' "$T/r/adapt-allconcepts-csvloader-bad-roots.json")" BAD_SHARED_ROOTS
 }
 
 test_the_identity_report_reaches_the_job_through_jenkins_and_terraform() {
