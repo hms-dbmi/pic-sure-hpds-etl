@@ -126,12 +126,26 @@ and `DB_BACKUP_JOB`.
 The orchestrators expose the start parameters as `OVERWRITE_DB`, `DB_RESTORE_FROM` and
 `IF_LAST_RUN_FAILED`.
 
+A third job loads a harmonization's source into the same database (see
+[`HARMONIZED_PIPELINE.md`](HARMONIZED_PIPELINE.md)); `harmonized-etl-pipeline` calls it:
+
+| Jenkins job | Script path | Parameters |
+|-------------|-------------|------------|
+| `harmonized-db-load` | `etl-runners/participant-db/Jenkinsfile.harmonized-load` | `HARMONIZATION` (default `dcc`), `DUMP_URI`, `FORCE`, `KEEP_LOADED`, `ENV` |
+
+It downloads exactly the S3 version it checked (`--version-id`, or `--if-match` on the ETag of an
+unversioned bucket), restores it into a scratch database, moves its data set tables into schema
+`harmonized_<id>` in `etl_db` in one transaction, and grants the app role read access. That schema
+is **not** in the backups (they dump schema `etl` only): a database restored from one has none, and
+the next load puts it back.
+
 Locally, from `etl-runners/participant-db/` on a machine with the socket and AWS access:
 
 ```bash
 make start                                 # OVERWRITE=true RESTORE_FROM=… IF_LAST_RUN_FAILED=continue
 make backup PROMOTE=false                  # dump to participant_db_not_promoted.tar
 make status                                # is it up, with working credentials published?
+make harmonized-load DUMP_URI=s3://…       # HARMONIZATION=dcc FORCE=true KEEP_LOADED=true
 make test                                  # the scripts' tests (no runtime or AWS needed)
 ```
 

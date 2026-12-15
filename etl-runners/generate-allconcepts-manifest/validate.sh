@@ -59,9 +59,9 @@ if [[ -f "$MANIFEST" ]]; then
   check "header is partition,s3_uri,version_id,last_updated,md5" \
     test "$(head -1 "$MANIFEST")" = "partition,s3_uri,version_id,last_updated,md5"
   check "row count matches the report ($ROWS)" test "$(($(wc -l < "$MANIFEST") - 1))" -eq "$ROWS"
-  # The global AllConcepts row (partition "global") is always first; the rest are consent groups.
-  check "first row is the global AllConcepts file" test "$(sed -n 2p "$MANIFEST" | cut -d, -f1)" = "global"
-  check "exactly one global row" test "$(tail -n +2 "$MANIFEST" | cut -d, -f1 | grep -c '^global$' || true)" -eq 1
+  # The global AllConcepts row (partition "_global") is always first; the rest are consent groups.
+  check "first row is the global AllConcepts file" test "$(sed -n 2p "$MANIFEST" | cut -d, -f1)" = "_global"
+  check "exactly one global row" test "$(tail -n +2 "$MANIFEST" | cut -d, -f1 | grep -c '^_global$' || true)" -eq 1
   bad_partition=$(tail -n +3 "$MANIFEST" | cut -d, -f1 | grep -vc '^[^.,]\{1,\}\.c[^.,]\{1,\}$' || true)
   check "every other partition is {study_id}.c{code}" test "$bad_partition" -eq 0
   check "at least one consent group listed" test "$ROWS" -gt 1

@@ -75,6 +75,8 @@ pipeline {
                description: '--output: root of the per-study folders; files are written under {study_id}/allConcepts/c{code}/, which merge-allconcepts reads. Must be s3:// on a versioned bucket.')
         booleanParam(name: 'SKIP_ANALYSIS', defaultValue: false,
                description: 'Skip data type re-analysis and use mapping types as-is')
+        string(name: 'REMOVE_HARMONIZATIONS', defaultValue: '',
+               description: '--remove-harmonizations: comma-separated harmonization ids (e.g. dcc) the study is no longer marked for in managed inputs; their files are removed from its consent folders. The permanent pipeline sets it. Blank removes none.')
         string(name: 'RUN_ID', defaultValue: '',
                description: 'Correlation id. Blank derives one from BUILD_NUMBER.')
         string(name: 'INSTANCE_TYPE', defaultValue: 'm5.xlarge',
@@ -104,6 +106,7 @@ pipeline {
         TF_VAR_mapping_uri               = "${params.MAPPING.trim()}"
         TF_VAR_output_uri                = "${params.OUTPUT.trim()}"
         TF_VAR_skip_analysis             = "${params.SKIP_ANALYSIS}"
+        TF_VAR_remove_harmonizations     = "${params.REMOVE_HARMONIZATIONS?.trim() ?: ''}"
         TF_VAR_instance_type             = "${params.INSTANCE_TYPE.trim()}"
 
         PIPELINE_TIMEOUT = "${params.JOB_TIMEOUT_SECONDS.trim()}"

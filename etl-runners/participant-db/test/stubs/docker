@@ -14,6 +14,9 @@
 #   conn_error     the app role's TCP login fails with "Connection refused"
 #   pg_dump_rc, pg_restore_rc, psql_rc, start_ok, no_toc   failure switches
 #   samples_deleted   rows the samples migration reports deleting (default 0)
+#   harmonized-load.sh: hrmn_loaded (t|f) whether harmonized_<id>._load_state exists, hrmn_state
+#   its "<uri> <version>", dump_format (PGDMP for a custom-format dump), and the failure switches
+#   hrmn_restore_rc, hrmn_swap_rc. Staged files land in staged/<name>.
 S="$STUB_STATE"
 echo "docker $*" >> "$S/docker.log"
 f() { [[ -f "$S/$1" ]] && cat "$S/$1" || echo "$2"; }
@@ -71,7 +74,12 @@ all="$*"
 case "$prog" in
   pg_isready) [[ "$(f accepting true)" != false ]] ;;
   psql)
-    if [[ "$all" == *"SHOW server_version_num"* ]]; then f version 160004
+    if [[ "$all" == *"to_regclass('harmonized_"* ]]; then f hrmn_loaded f
+    elif [[ "$all" == *"_load_state ORDER BY"* ]]; then f hrmn_state ""
+    elif [[ "$all" == *"--single-transaction"* ]]; then echo "psql $all" >> "$S/psql.log"; exit "$(f hrmn_swap_rc 0)"
+    elif [[ "$all" == *"DATABASE"*"harmonized_"* ]]; then echo "psql $all" >> "$S/psql.log"; exit "$(f psql_rc 0)"
+    elif [[ "$all" == *"string_agg(table_name"* ]]; then echo "_load_state, demographic"
+    elif [[ "$all" == *"SHOW server_version_num"* ]]; then f version 160004
     elif [[ "$all" == *"current_setting('ssl')"* ]]; then echo "$(f ssl off) $(f hba_file '')"
     elif [[ "$all" == *"pg_database_size"* ]]; then echo 1000
     elif [[ "$all" == *"information_schema.schemata"* ]]; then echo 1
@@ -97,6 +105,10 @@ case "$prog" in
       if ! [[ -f "$S/app_password" && "$given" == "$(cat "$S/app_password")" ]]; then
         echo 'psql: error: connection to server at "127.0.0.1", port 5432 failed: FATAL:  password authentication failed for user "hpds_etl"' >&2; exit 2
       fi
+    elif [[ "$all" == *"cat > "* ]]; then
+      mkdir -p "$S/staged"; cat > "$S/staged/$(basename "${all##*cat > }")"
+    elif [[ "$all" == *"filter.awk"* ]]; then
+      echo "sh $all" >> "$S/psql.log"; exit "$(f hrmn_restore_rc 0)"
     else
       exit 0
     fi ;;
@@ -105,6 +117,7 @@ case "$prog" in
   pg_restore) exit "$(f pg_restore_rc 0)" ;;
   tar) [[ "$all" == *"-xf -"* ]] && cat >/dev/null; exit 0 ;;
   stat) echo 4242 ;;
+  head) f dump_format "" ;;
   cat) printf 'DUMPBYTES' ;;
   find) [[ -f "$S/no_toc" ]] || echo /tmp/pdb-restore/participant_db/toc.dat ;;
   rm) exit 0 ;;

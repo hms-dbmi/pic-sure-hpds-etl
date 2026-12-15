@@ -127,6 +127,17 @@ if jq -e '[.review[] | select(.studyId == "phs000001" and (.code | startswith("C
 else
   fail "consent count review items: $(jq -c '[.review[] | select(.code | startswith("CONSENT_WRITTEN"))]' "$TMP/consents-out/pipeline-report.json")"
 fi
+# The harmonized stage is listed only when it was called: with no report when it failed early.
+cp -R "$HERE/fixture/downstream-artifacts" "$TMP/hrmn"
+mkdir -p "$TMP/hrmn/harmonized/dcc" && echo phs000001 > "$TMP/hrmn/harmonized/dcc/attempted.txt"
+python3 "$ROOT/etl-runners/pipeline-report/pipeline-report.py" "$TMP/hrmn" run "$TMP/hrmn-out" FAILURE >/dev/null 2>&1
+if jq -e '[.stages[] | select(.stage == "harmonized-all-concepts")] | length == 1 and .[0].ran == false
+          and (.[0].note | contains("(dcc) but left no report"))' "$TMP/hrmn-out/pipeline-report.json" >/dev/null \
+   && ! jq -e '.stages[] | select(.stage == "harmonized-all-concepts")' "$TMP/report/pipeline-report.json" >/dev/null; then
+  pass "a harmonized stage called but without a report is listed; one never called is not"
+else
+  fail "harmonized stage: $(jq -c '[.stages[] | select(.stage == "harmonized-all-concepts")]' "$TMP/hrmn-out/pipeline-report.json")"
+fi
 python3 "$ROOT/etl-runners/pipeline-report/pipeline-report.py" >/dev/null 2>&1
 [ $? -eq 64 ] && pass "usage error exits 64" || fail "usage error did not exit 64"
 

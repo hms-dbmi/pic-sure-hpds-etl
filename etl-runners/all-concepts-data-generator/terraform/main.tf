@@ -40,7 +40,8 @@ module "etl_runner" {
     data_dir      = var.data_dir
     mapping       = var.mapping_uri
     output        = var.output_uri
-    skip_analysis = var.skip_analysis
+    skip_analysis         = var.skip_analysis
+    remove_harmonizations = var.remove_harmonizations
   }
 
   tags = merge({

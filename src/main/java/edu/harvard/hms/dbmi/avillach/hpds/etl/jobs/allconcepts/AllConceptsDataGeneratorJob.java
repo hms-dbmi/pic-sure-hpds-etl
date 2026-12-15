@@ -11,6 +11,7 @@ import edu.harvard.hms.dbmi.avillach.hpds.etl.core.job.JobType;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.core.job.ParamSpec;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.core.validation.ValidationIssue;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.core.validation.ValidationReport;
+import edu.harvard.hms.dbmi.avillach.hpds.etl.jobs.harmonized.Harmonizations;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.model.AllConceptsCsvBuilder;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.model.AllConceptsRow;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.model.ConceptMapping;
@@ -53,15 +54,18 @@ public class AllConceptsDataGeneratorJob extends AbstractJob<AllConceptsDataGene
     private final DelimitedReader delimitedReader;
     private final ConsentRepository consentRepository;
     private final ParticipantRepository participantRepository;
+    private final Harmonizations harmonizations;
 
     public AllConceptsDataGeneratorJob(IoResolver io,
                                        DelimitedReader delimitedReader,
                                        ConsentRepository consentRepository,
-                                       ParticipantRepository participantRepository) {
+                                       ParticipantRepository participantRepository,
+                                       Harmonizations harmonizations) {
         this.io = io;
         this.delimitedReader = delimitedReader;
         this.consentRepository = consentRepository;
         this.participantRepository = participantRepository;
+        this.harmonizations = harmonizations;
     }
 
     @Override
@@ -92,7 +96,12 @@ public class AllConceptsDataGeneratorJob extends AbstractJob<AllConceptsDataGene
                                 "s3://bucket/root/"),
                         ParamSpec.optional("skip-analysis",
                                 "Skip data type re-analysis and use mapping types as-is (default: false)",
-                                "false")),
+                                "false"),
+                        ParamSpec.optional("remove-harmonizations",
+                                "Comma-separated harmonization ids the study is not marked for in managed inputs: "
+                                        + "their files ({study_id}_allConcepts_c{code}_{id}.csv) are removed from its "
+                                        + "consent folders. Blank removes none.",
+                                "dcc")),
                 List.of("One {output}/{study_id}/allConcepts/c{consent_code}/{study_id}_allConcepts_c{consent_code}.csv "
                         + "per consent group"));
     }
@@ -106,6 +115,12 @@ public class AllConceptsDataGeneratorJob extends AbstractJob<AllConceptsDataGene
             }
         });
         validateBooleanParam(ctx, report, "skip-analysis");
+        for (String id : removedHarmonizations(ctx)) {
+            if (!harmonizations.contains(id)) {
+                report.error("UNKNOWN_HARMONIZATION", "Unknown harmonization '" + id + "'; known: "
+                        + String.join(", ", harmonizations.ids()), "--remove-harmonizations");
+            }
+        }
     }
 
     @Override
@@ -233,10 +248,11 @@ public class AllConceptsDataGeneratorJob extends AbstractJob<AllConceptsDataGene
         List<String> staleFilesKept = new ArrayList<>();
         removeStaleOutputs(outputDir, studyId, rowsPerConsent.keySet(), staleCleanupSkipped,
                 staleFilesRemoved, staleFilesKept);
+        List<String> harmonizedFilesRemoved = removeHarmonizedOutputs(outputDir, studyId, removedHarmonizations(ctx));
 
         return new Output(studyId, consents.size(), participants.size(), mappings.size(),
                 rowsProcessed, rowsSkipped, unmappedPatients.size(), rowsPerConsent, participantsPerConsent, outputFiles,
-                staleFilesRemoved, staleCleanupSkipped, staleFilesKept,
+                staleFilesRemoved, staleCleanupSkipped, staleFilesKept, harmonizedFilesRemoved,
                 parsed.droppedRows(), malformedRows, missingDataFiles);
     }
 
@@ -283,6 +299,41 @@ public class AllConceptsDataGeneratorJob extends AbstractJob<AllConceptsDataGene
             removed.add(stale);
             log.warn("Removed stale {}: consent group {} produced no rows this run", stale, folder);
         }
+    }
+
+    /**
+     * Removes the study's files of the harmonizations it is no longer marked for
+     * ({@code --remove-harmonizations}, which the permanent pipeline sets from managed inputs) from
+     * every consent folder, so the merge stops publishing them. A marked study's harmonized files are
+     * left alone: they are harmonized-all-concepts' to rewrite, and the merge includes them as they are.
+     */
+    private List<String> removeHarmonizedOutputs(String outputDir, String studyId, List<String> ids) {
+        List<String> removed = new ArrayList<>();
+        if (ids.isEmpty()) {
+            return removed;
+        }
+        for (String folder : io.listDirectoryNames(AllConceptsLayout.studyAllConceptsDir(outputDir, studyId))) {
+            if (!AllConceptsLayout.CONSENT_FOLDER_PATTERN.matcher(folder).matches()) {
+                continue;
+            }
+            for (String id : ids) {
+                String file = AllConceptsLayout.harmonizedFile(outputDir, studyId, folder,
+                        harmonizations.get(id).outputSuffix());
+                if (io.exists(file)) {
+                    io.delete(file);
+                    removed.add(file);
+                    log.info("Removed {}: the study is no longer marked for the {} harmonization", file, id);
+                }
+            }
+        }
+        return removed;
+    }
+
+    /** {@code --remove-harmonizations}, split, trimmed and de-duplicated. */
+    private static List<String> removedHarmonizations(JobContext ctx) {
+        return ctx.get("remove-harmonizations")
+                .map(raw -> Stream.of(raw.split(",")).map(String::trim).filter(s -> !s.isEmpty()).distinct().toList())
+                .orElse(List.of());
     }
 
     private AllConceptsRow buildConceptRow(String hpdsId, ConceptMapping mapping, String cellValue) {
@@ -529,6 +580,11 @@ public class AllConceptsDataGeneratorJob extends AbstractJob<AllConceptsDataGene
                             + " stale file(s) from earlier runs",
                     Map.of("staleFilesKept", output.staleFilesKept())));
         }
+        if (!output.harmonizedFilesRemoved().isEmpty()) {
+            report.info("HARMONIZED_OUTPUT_REMOVED", output.harmonizedFilesRemoved().size()
+                    + " harmonized file(s) of harmonizations the study is no longer marked for removed: "
+                    + output.harmonizedFilesRemoved());
+        }
         if (output.malformedRows() > 0) {
             report.warning("MALFORMED_ROWS", output.malformedRows()
                     + " data row(s) had a column count different from their file's header and were skipped");
@@ -557,6 +613,7 @@ public class AllConceptsDataGeneratorJob extends AbstractJob<AllConceptsDataGene
                 .metric("staleFilesRemoved", output.staleFilesRemoved())
                 .metric("staleCleanupSkipped", output.staleCleanupSkipped())
                 .metric("staleFilesKept", output.staleFilesKept())
+                .metric("harmonizedFilesRemoved", output.harmonizedFilesRemoved())
                 .metric("mappingRowsDropped", output.mappingRowsDropped())
                 .metric("malformedRows", output.malformedRows())
                 .metric("missingDataFiles", output.missingDataFiles());
@@ -579,6 +636,8 @@ public class AllConceptsDataGeneratorJob extends AbstractJob<AllConceptsDataGene
             boolean staleCleanupSkipped,
             // the stale files then left in place
             List<String> staleFilesKept,
+            // harmonized files of harmonizations the study is no longer marked for (--remove-harmonizations)
+            List<String> harmonizedFilesRemoved,
             long mappingRowsDropped,
             long malformedRows,
             List<String> missingDataFiles

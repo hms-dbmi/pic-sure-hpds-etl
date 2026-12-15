@@ -22,6 +22,10 @@ Inputs, under <artifacts-dir> (each optional):
   merge-allconcepts/**/merge-allconcepts-*-folders.json every folder's outcome, written by a failed merge
                                                         (whose report carries no metrics)
   allconcepts-manifest/**/generate-allconcepts-manifest-*.json
+  harmonized/<harmonization>/**/harmonized-all-concepts-*.json   harmonized-etl-pipeline's job, when the
+                                                        run had studies marked for a harmonization
+  harmonized/<harmonization>/attempted.txt              written by the orchestrator before it calls
+                                                        harmonized-etl-pipeline (one study id per line)
 
 Writes, under <out-dir>:
   pipeline_study_outcomes.csv   one row per study
@@ -81,7 +85,11 @@ RUN_STAGES = (
     ("create-vcf-indexes", "vcf-indexes/**/create-vcf-indexes-*.json"),
     ("merge-allconcepts", "merge-allconcepts/**/merge-allconcepts-*.json"),
     ("generate-allconcepts-manifest", "allconcepts-manifest/**/generate-allconcepts-manifest-*.json"),
+    # harmonized-etl-pipeline's job, its artifacts copied under harmonized/<harmonization>/.
+    ("harmonized-all-concepts", "harmonized/**/harmonized-all-concepts-*.json"),
 )
+# Run-wide stages that only run when some study in the run needs them: listed only when they ran.
+OPTIONAL_RUN_STAGES = ("harmonized-all-concepts",)
 # Run-wide stages every non-pre-flight run must complete for a study's outputs to be published.
 PUBLISHING_STAGES = ("generate-global-all-concepts", "merge-allconcepts", "generate-allconcepts-manifest")
 ACTIONS = {
@@ -287,6 +295,15 @@ def main(argv):
         path = newest(os.path.join(art, pattern), MERGE_FOLDERS_SUFFIX if name == "merge-allconcepts" else None)
         rep = load_json(path)
         run_reports[name] = rep
+        if rep is None and name in OPTIONAL_RUN_STAGES:
+            attempted = sorted(glob.glob(os.path.join(art, "harmonized", "*", "attempted.txt")))
+            if name == "harmonized-all-concepts" and attempted:
+                # Called, but it never got as far as its job's report (e.g. the source failed to load).
+                ids = ", ".join(os.path.basename(os.path.dirname(p)) for p in attempted)
+                stages.append(OrderedDict(stage=name, ran=False, result=None, exitCode=None, errors=None, warnings=None,
+                                          note=f"harmonized-etl-pipeline was called ({ids}) but left no report: "
+                                               "it failed before harmonized-all-concepts ran; see its build"))
+            continue
         if rep is None:
             stages.append(OrderedDict(stage=name, ran=False, result=None, exitCode=None, errors=None, warnings=None,
                                       note="no report: the stage did not run (or its artifacts were not copied)"))

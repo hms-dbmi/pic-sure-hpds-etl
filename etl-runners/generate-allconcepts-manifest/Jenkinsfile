@@ -2,7 +2,7 @@
 // PERMANENT -- generate-allconcepts-manifest (JobType.PERMANENT)
 //
 // Writes {INPUT}/allConcepts_manifest.csv for production ingestion
-// (partition, s3_uri, version_id, last_updated, md5): first a "global" row for the current version
+// (partition, s3_uri, version_id, last_updated, md5): first a "_global" row for the current version
 // of global_AllConcepts.csv, then one row per consent group of every study marked ready in managed
 // inputs, partition {study_id}.c{code}, naming its MERGED allConcepts file.
 //

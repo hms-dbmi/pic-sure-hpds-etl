@@ -113,7 +113,7 @@ class GenerateAllConceptsManifestJobTest {
                 .containsEntry("manifestVersionId", s3.versionId(MANIFEST));
         assertThat(s3.content(MANIFEST)).isEqualTo(String.join("\n",
                 "partition,s3_uri,version_id,last_updated,md5",
-                "global,s3://bucket/" + GLOBAL + "," + s3.versionId(GLOBAL) + "," + s3.lastModified(GLOBAL) + ","
+                "_global,s3://bucket/" + GLOBAL + "," + s3.versionId(GLOBAL) + "," + s3.lastModified(GLOBAL) + ","
                         + md5("global rows\n"),
                 "phs000001.c1,s3://bucket/" + MERGED_C1 + "," + s3.versionId(MERGED_C1) + ","
                         + s3.lastModified(MERGED_C1) + "," + md5("a\n"),
@@ -313,7 +313,7 @@ class GenerateAllConceptsManifestJobTest {
         assertThat(result.getExitCode()).isEqualTo(ExitCode.SUCCESS_WITH_WARNINGS);
         assertThat(result.getMetrics()).containsEntry("manifestWritten", true).containsEntry("manifestRows", 3L)
                 .containsEntry("consentFoldersExcluded", 1L);
-        assertThat(partitions()).containsExactly("global", "phs000001.c2", "phs000002.c1");
+        assertThat(partitions()).containsExactly("_global", "phs000001.c2", "phs000002.c1");
         assertThat(result.getOutputValidation().getIssues())
                 .anyMatch(i -> pointsAtGeneration(i, "MERGED_WITHOUT_SOURCES", "phs000001", "c1"));
     }
@@ -331,7 +331,7 @@ class GenerateAllConceptsManifestJobTest {
 
         assertThat(result.getExitCode()).isEqualTo(ExitCode.SUCCESS_WITH_WARNINGS);
         assertThat(result.getMetrics()).containsEntry("manifestWritten", true).containsEntry("manifestRows", 3L);
-        assertThat(partitions()).containsExactly("global", "phs000001.c2", "phs000002.c1");
+        assertThat(partitions()).containsExactly("_global", "phs000001.c2", "phs000002.c1");
         assertThat(result.getOutputValidation().getIssues())
                 .anyMatch(i -> pointsAtGeneration(i, "ONLY_MERGED_COPIES", "phs000001", "c1")
                         && i.message().contains("phs000001_allConcepts_merged.csv"));
@@ -345,7 +345,7 @@ class GenerateAllConceptsManifestJobTest {
         JobResult result = manifest();
 
         assertThat(result.getExitCode()).isEqualTo(ExitCode.SUCCESS_WITH_WARNINGS);
-        assertThat(partitions()).containsExactly("global", "phs000001.c1", "phs000001.c2");
+        assertThat(partitions()).containsExactly("_global", "phs000001.c1", "phs000001.c2");
         assertThat(result.getOutputValidation().getIssues())
                 .anyMatch(i -> i.code().equals("STUDY_NOT_IN_MANIFEST") && i.message().contains("phs000002")
                         && "phs000002".equals(i.context().get("studyId")));
@@ -375,7 +375,7 @@ class GenerateAllConceptsManifestJobTest {
         JobResult result = manifest();
 
         assertThat(result.getExitCode()).isEqualTo(ExitCode.SUCCESS_WITH_WARNINGS);
-        assertThat(partitions()).containsExactly("global", "phs000001.c1", "phs000002.c1");
+        assertThat(partitions()).containsExactly("_global", "phs000001.c1", "phs000002.c1");
         assertThat(result.getOutputValidation().getIssues())
                 .anyMatch(i -> i.code().equals("MERGED_EMPTY") && "c2".equals(i.context().get("consent")));
     }
@@ -458,7 +458,7 @@ class GenerateAllConceptsManifestJobTest {
         JobResult result = manifest();
 
         String globalRow = s3.content(MANIFEST).lines().skip(1).findFirst().orElseThrow();
-        assertThat(globalRow).isEqualTo("global,s3://bucket/" + GLOBAL + "," + s3.versionId(GLOBAL) + ","
+        assertThat(globalRow).isEqualTo("_global,s3://bucket/" + GLOBAL + "," + s3.versionId(GLOBAL) + ","
                 + s3.lastModified(GLOBAL) + "," + md5("newer global rows\n"));
         assertThat(globalRow).doesNotContain(oldVersion);
         assertThat(result.getMetrics().get("globalAllConcepts").toString()).contains(s3.versionId(GLOBAL));
@@ -473,7 +473,7 @@ class GenerateAllConceptsManifestJobTest {
                 Map.of("input", ROOT, "global-allconcepts", "s3://bucket/" + GLOBAL), "unit-manifest");
 
         assertThat(result.isSuccess()).isTrue();
-        assertThat(s3.content(MANIFEST)).contains("global,s3://bucket/" + GLOBAL + ",");
+        assertThat(s3.content(MANIFEST)).contains("_global,s3://bucket/" + GLOBAL + ",");
     }
 
     @Test

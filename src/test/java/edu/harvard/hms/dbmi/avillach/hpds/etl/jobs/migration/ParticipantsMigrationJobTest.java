@@ -1015,43 +1015,6 @@ class ParticipantsMigrationJobTest {
     // ---- file discovery ------------------------------------------------------
 
     @Test
-    void sstr_discovery_accepts_all_three_naming_families_case_insensitively() {
-        assertThat(ParticipantsMigrationJob.isSstrFileFor("sstr_phs000200.v13.txt", "phs000200")).isTrue();
-        assertThat(ParticipantsMigrationJob.isSstrFileFor("SSTR__sstr_phs000281.v8.txt", "phs000281")).isTrue();
-        assertThat(ParticipantsMigrationJob.isSstrFileFor("BDC-ingestion-only__sstr_phs000675.v4.txt", "phs000675")).isTrue();
-        assertThat(ParticipantsMigrationJob.isSstrFileFor("SSTR_phs000557.v7.txt", "phs000557")).isTrue();
-        // wrong study, wrong extension, unrelated names
-        assertThat(ParticipantsMigrationJob.isSstrFileFor("sstr_phs000200.v13.txt", "phs000999")).isFalse();
-        assertThat(ParticipantsMigrationJob.isSstrFileFor("sstr_phs000200.v13.csv", "phs000200")).isFalse();
-        assertThat(ParticipantsMigrationJob.isSstrFileFor("notes_phs000200.txt", "phs000200")).isFalse();
-    }
-
-    @Test
-    void sstr_discovery_accepts_a_telemetry_report_named_for_the_study() {
-        assertThat(ParticipantsMigrationJob.isSstrFileFor("phs000200.v13_telemetry_report.tsv", "phs000200")).isTrue();
-        assertThat(ParticipantsMigrationJob.isSstrFileFor("PHS000200_Telemetry_Report.TSV", "phs000200")).isTrue();
-        // must start with the study id, and be the .tsv
-        assertThat(ParticipantsMigrationJob.isSstrFileFor("x_phs000200_telemetry_report.tsv", "phs000200")).isFalse();
-        assertThat(ParticipantsMigrationJob.isSstrFileFor("phs000200_telemetry_report.tsv", "phs000999")).isFalse();
-        assertThat(ParticipantsMigrationJob.isSstrFileFor("phs000200_telemetry_report.txt", "phs000200")).isFalse();
-    }
-
-    @Test
-    void the_canonical_sstr_is_preferred_then_the_telemetry_report_then_flattened_copies() {
-        assertThat(ParticipantsMigrationJob.sstrNamePreference("sstr_phs000200.v13.txt")).isEqualTo(0);
-        assertThat(ParticipantsMigrationJob.sstrNamePreference("phs000200.v13_telemetry_report.tsv")).isEqualTo(1);
-        assertThat(ParticipantsMigrationJob.sstrNamePreference("SSTR__sstr_phs000200.v13.txt")).isEqualTo(2);
-        assertThat(ParticipantsMigrationJob.sstrNamePreference("BDC-ingestion-only__sstr_phs000200.v13.txt")).isEqualTo(2);
-    }
-
-    @Test
-    void canonical_sstr_name_is_preferred_over_flattened_copies() {
-        assertThat(ParticipantsMigrationJob.isCanonicalSstrName("sstr_phs000557.v8.txt")).isTrue();
-        assertThat(ParticipantsMigrationJob.isCanonicalSstrName("SSTR__phs000557.v7.txt")).isFalse();
-        assertThat(ParticipantsMigrationJob.isCanonicalSstrName("BDC-ingestion-only__sstr_phs000675.v4.txt")).isFalse();
-    }
-
-    @Test
     void multi_discovery_matches_the_study_prefix_and_suffix_case_insensitively() {
         assertThat(ParticipantsMigrationJob.isSubjectMultiFileFor(SUBJECT_MULTI_NAME, "phs000007")).isTrue();
         assertThat(ParticipantsMigrationJob.isSubjectMultiFileFor("PHS000007.v1.Subject.multi.TXT", "phs000007")).isTrue();

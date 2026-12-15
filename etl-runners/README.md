@@ -42,12 +42,16 @@ etl-runners/
 ├── qa-consent-counts/                  PERMANENT (JobType.PERMANENT), reads the DB and calls dbGaP, standalone (in neither orchestrator)
 ├── qa-pipeline-counts/                 PERMANENT (JobType.PERMANENT), reads the DB, caches dbGaP summaries under DATA_ROOT/{study}/qa/; last in both orchestrators
 ├── all-concepts-data-generator/        PERMANENT (JobType.PERMANENT), per study from /Jenkinsfile
-└── generate-identity-consent-mapping/  PERMANENT (JobType.PERMANENT), standalone, no DB
+├── generate-identity-consent-mapping/  PERMANENT (JobType.PERMANENT), standalone, no DB
+├── harmonized-all-concepts/            PERMANENT (JobType.PERMANENT), reads the DB, from harmonized-etl-pipeline (Jenkinsfile.harmonized)
+├── harmonized-parity-check/            PERMANENT (JobType.PERMANENT), reads the DB, standalone
+└── harmonized-import/                  PERMANENT (JobType.PERMANENT), standalone, no DB
 ```
 
 `participant-db/` is not a runner: it has `Jenkinsfile.start` / `Jenkinsfile.backup` (Jenkins jobs
 `participant-db-start` / `participant-db-backup`), which manage a long-lived PostgreSQL 16
-container on the Jenkins host through its podman socket. No Terraform, no JAR. See
+container on the Jenkins host through its podman socket, and `Jenkinsfile.harmonized-load`
+(`harmonized-db-load`), which loads a harmonization's source dump into it. No Terraform, no JAR. See
 [`docs/PARTICIPANT_DB.md`](../docs/PARTICIPANT_DB.md).
 
 ## Shared Components
@@ -81,16 +85,17 @@ generated EC2 user-data never has to quote a command line.
 
 ### Database access
 
-Seven runners read or write the participant DB: `sstr-populate-rds-participants`,
+These runners read or write the participant DB: `sstr-populate-rds-participants`,
 `participants-migration`, `split-allconcepts`, `generate-global-all-concepts`,
-`create-vcf-indexes`, `all-concepts-data-generator`, `qa-consent-counts`, `qa-pipeline-counts`. Their module call sets
+`create-vcf-indexes`, `all-concepts-data-generator`, `qa-consent-counts`, `qa-pipeline-counts`,
+`harmonized-all-concepts`, `harmonized-parity-check`. Their module call sets
 `uses_participant_db = true` and `environment = var.environment`, and their `Provision, run and
 monitor` stage calls `common/require-db.sh` first. At boot the runner reads the credentials from
 the SSM SecureString `/hpds-etl/<ENV>/participant-db/app-credentials`, which
 `participant-db-start` rotates on every start; connections require TLS. The password never goes
 through Terraform state, user data or the console; see
 [docs/PARTICIPANT_DB.md](../docs/PARTICIPANT_DB.md#credentials). `merge-allconcepts`,
-`generate-allconcepts-manifest` and `generate-identity-consent-mapping` set neither: the runner
+`generate-allconcepts-manifest`, `generate-identity-consent-mapping` and `harmonized-import` set neither: the runner
 skips the credential step and the job runs whether or not the database is up.
 
 ### AWS identity
@@ -173,6 +178,9 @@ Terraform reads `TF_VAR_*` natively, so job parameters never appear on a command
 | `qa-consent-counts`                 | `TF_VAR_managed_inputs_uri` or `TF_VAR_studies` (one of the two), `TF_VAR_load_counts_uri`, `TF_VAR_study_filter`, `TF_VAR_concurrency`, `TF_VAR_dbgap_base_url`, `TF_VAR_dbgap_max_attempts`, `TF_VAR_dbgap_initial_backoff_seconds`, `TF_VAR_dbgap_max_backoff_seconds`, `TF_VAR_dbgap_timeout_seconds`, `TF_VAR_dbgap_give_up_after`, `TF_VAR_dbgap_unreachable_pause_seconds`, `TF_VAR_dbgap_request_spacing_seconds`, `TF_VAR_dbgap_deadline_seconds` (blank = the job's default) |
 | `qa-pipeline-counts`                | `TF_VAR_managed_inputs_uri`, `TF_VAR_data_root_uri` (both required), `TF_VAR_run_counts_uri`, `TF_VAR_pipeline`, `TF_VAR_study_filter`, `TF_VAR_cache_concurrency`, `TF_VAR_cache_summaries`, `TF_VAR_concurrency`, `TF_VAR_dbgap_*` as for `qa-consent-counts` (blank = the job's default) |
 | `generate-identity-consent-mapping` | `TF_VAR_base_uri`, `TF_VAR_dataset_prefix`, `TF_VAR_input_role_arn`, `TF_VAR_output_uri`, `TF_VAR_per_study` |
+| `harmonized-all-concepts`           | `TF_VAR_harmonization`, `TF_VAR_output_uri` (both required), `TF_VAR_studies`, `TF_VAR_metadata_output`, `TF_VAR_managed_inputs_uri` |
+| `harmonized-parity-check`           | `TF_VAR_harmonization`, `TF_VAR_legacy_uri` (both required), `TF_VAR_studies`, `TF_VAR_managed_inputs_uri` |
+| `harmonized-import`                 | `TF_VAR_harmonization`, `TF_VAR_release_uri`, `TF_VAR_phs_mapping_uri`, `TF_VAR_data_root`, `TF_VAR_output_uri` (all required), `TF_VAR_documentation_uri` |
 
 Every runner also takes `TF_VAR_instance_type`, from its Jenkins `INSTANCE_TYPE` parameter.
 
