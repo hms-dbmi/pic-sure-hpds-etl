@@ -13,6 +13,7 @@
 #   setup_rc       exit status of the one-off config setup container (run --rm)
 #   conn_error     the app role's TCP login fails with "Connection refused"
 #   pg_dump_rc, pg_restore_rc, psql_rc, start_ok, no_toc   failure switches
+#   samples_deleted   rows the samples migration reports deleting (default 0)
 S="$STUB_STATE"
 echo "docker $*" >> "$S/docker.log"
 f() { [[ -f "$S/$1" ]] && cat "$S/$1" || echo "$2"; }
@@ -75,10 +76,12 @@ case "$prog" in
     elif [[ "$all" == *"pg_database_size"* ]]; then echo 1000
     elif [[ "$all" == *"information_schema.schemata"* ]]; then echo 1
     elif [[ "$all" == *"participants="* ]]; then echo "participants=1 consents=1 samples=1"
+    elif [[ "$all" == *"information_schema.columns"* ]]; then f samples_shape current
     elif [[ "$all" == *"-c "*"ALTER ROLE"* || "$all" == *"search_path"* ]]; then exit "$(f psql_rc 0)"
     else
       input=$(cat)
       echo "$input" >> "$S/psql.log"
+      [[ "$input" == *"ADD COLUMN study_id"* && "$(f psql_rc 0)" == 0 ]] && echo "deleted=$(f samples_deleted 0)"
       pw=$(sed -n "s/.*PASSWORD '\([0-9a-f]*\)'.*/\1/p" <<<"$input" | tail -1)
       [[ -n "$pw" ]] && echo "$pw" > "$S/app_password"
       exit "$(f psql_rc 0)"

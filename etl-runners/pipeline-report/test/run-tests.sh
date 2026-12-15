@@ -27,7 +27,7 @@ if [ "${UPDATE:-}" = 1 ]; then
   cp "$TMP"/report/pipeline* "$HERE/expected/"
   echo "  expected/ updated"
 fi
-for f in pipeline-report.json pipeline-report.md pipeline_study_outcomes.csv; do
+for f in pipeline-report.json pipeline-report.md pipeline_study_outcomes.csv pipeline_consent_counts.csv; do
   if diff -u "$HERE/expected/$f" "$TMP/report/$f" >"$TMP/$f.diff"; then
     pass "$f matches expected"
   else
@@ -112,6 +112,21 @@ if jq -e '.summary.heldBackVcfGroups == 2 and .heldBackVcfGroups[0].deletedFiles
 else
   fail "held-back VCF groups: $(jq -c '.heldBackVcfGroups' "$TMP/heldback-out/pipeline-report.json"); phs000001 $(report_row "$TMP/heldback-out" phs000001)"
 fi
+# A consent group with more participants written than loaded, or written but never loaded, is a
+# review item (rows landed in the wrong group); fewer written than loaded is not.
+cp -R "$HERE/fixture/downstream-artifacts" "$TMP/consents"
+GEN=$(find "$TMP/consents/per-study-all-concepts/phs000001" -name 'all-concepts-data-generator-*.json')
+jq '.metrics.participantsPerConsent = {"1": 9, "2": 2, "3": 1}' "$GEN" > "$GEN.tmp" && mv "$GEN.tmp" "$GEN"
+python3 "$ROOT/etl-runners/pipeline-report/pipeline-report.py" "$TMP/consents" run "$TMP/consents-out" SUCCESS >/dev/null 2>&1
+if jq -e '[.review[] | select(.studyId == "phs000001" and (.code | startswith("CONSENT_WRITTEN")))]
+          | length == 2 and .[0].code == "CONSENT_WRITTEN_EXCEEDS_LOADED" and (.[0].detail | contains("consent 1: 9"))
+            and .[1].code == "CONSENT_WRITTEN_NOT_LOADED" and (.[1].detail | contains("consent 3"))' \
+     "$TMP/consents-out/pipeline-report.json" >/dev/null \
+   && ! jq -e '.review[] | select(.code | startswith("CONSENT_WRITTEN"))' "$TMP/report/pipeline-report.json" >/dev/null; then
+  pass "consent groups with more written than loaded, or written but not loaded, are review items"
+else
+  fail "consent count review items: $(jq -c '[.review[] | select(.code | startswith("CONSENT_WRITTEN"))]' "$TMP/consents-out/pipeline-report.json")"
+fi
 python3 "$ROOT/etl-runners/pipeline-report/pipeline-report.py" >/dev/null 2>&1
 [ $? -eq 64 ] && pass "usage error exits 64" || fail "usage error did not exit 64"
 
@@ -123,7 +138,7 @@ cat > "$TMP/bin/aws" <<'STUB'
 uri="$3"
 case "$uri" in
   s3://b/r/phs000001/rawData/)
-    printf '2026-01-01 00:00:00        100 sstr_phs000001.v1.txt\n2026-01-01 00:00:00        100 BDC-ingestion-only__sstr_phs000001.v1.txt\n                           PRE old/\n2026-01-01 00:00:00         10 notes.md\n' ;;
+    printf '2026-01-01 00:00:00        100 sstr_phs000001.v1.txt\n2026-01-01 00:00:00        100 BDC-ingestion-only__sstr_phs000001.v1.txt\n2026-01-01 00:00:00        100 phs000001_telemetry_report.tsv\n                           PRE old/\n2026-01-01 00:00:00         10 notes.md\n' ;;
   s3://b/r/phs000001/decoded_data/)
     printf '2026-01-01 00:00:00       1000 a.csv\n2026-01-01 00:00:00       2000 b with space.CSV\n2026-01-01 00:00:00          5 readme.txt\n' ;;
   s3://b/r/phs000001/mappings/mapping2.csv)
@@ -148,7 +163,7 @@ expect() {
   got=$(awk -F'\t' -v s="$sid" '$1 == s { print $2 "|" $3 "|" $4 "|" $5 "|" ($6 != "" ? "ERR" : "") }' "$TMP/probe.tsv")
   [ "$got" = "$want" ] && pass "$sid: $want" || fail "$sid: want '$want', got '$got'"
 }
-expect phs000001 'sstr_phs000001.v1.txt/BDC-ingestion-only__sstr_phs000001.v1.txt|2|3000|1|'
+expect phs000001 'sstr_phs000001.v1.txt/BDC-ingestion-only__sstr_phs000001.v1.txt/phs000001_telemetry_report.tsv|2|3000|1|'
 expect phs000002 '|0|0|0|'
 expect phs000003 '|0|0|0|ERR'
 [ "$(head -1 "$TMP/probe.tsv")" = $'study_id\tsstr_candidates\tcsv_count\tcsv_bytes\tmapping_found\tprobe_error' ] \

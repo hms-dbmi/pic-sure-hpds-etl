@@ -106,13 +106,35 @@ dispatch_removes_a_stale_sentinel_for_the_same_run_id() {
     [[ ! -e "$stale" ]] || fail "stale status.json was not removed"
 }
 
+dispatch_removes_every_earlier_report_for_the_same_run_id() {
+    local stale="$STUB_STATE/s3/bucket/etl-runner/reports/m/r/phs000007_hpds_id_mapping.csv"
+    local other="$STUB_STATE/s3/bucket/etl-runner/reports/m/r2/phs000007_hpds_id_mapping.csv"
+    mkdir -p "$(dirname "$stale")" "$(dirname "$other")"; touch "$stale" "$other"
+    dispatch "$WORKER" "$MAILBOX" m j r
+    expect_rc 0
+    [[ ! -e "$stale" ]] || fail "an earlier run's report was not removed"
+    [[ -e "$other" ]] || fail "another run's report was removed"
+}
+
 dispatch_refuses_when_a_stale_sentinel_cannot_be_removed() {
     local stale="$STUB_STATE/s3/bucket/etl-runner/reports/m/r/status.json"
     mkdir -p "$(dirname "$stale")"; echo '{"exitCode": 4}' > "$stale"
     touch "$STUB_STATE/rm_error"
     dispatch "$WORKER" "$MAILBOX" m j r
     expect_rc 1
-    expect_out "could not remove the earlier sentinel"
+    expect_out "could not clear the earlier reports"
+    expect_no_task
+}
+
+# Not only the sentinel: any report left under the prefix would be read as this run's.
+dispatch_refuses_when_earlier_reports_cannot_be_cleared() {
+    local stale="$STUB_STATE/s3/bucket/etl-runner/reports/m/r/phs000007_hpds_id_mapping.csv"
+    mkdir -p "$(dirname "$stale")"; touch "$stale"
+    touch "$STUB_STATE/rm_error"
+    dispatch "$WORKER" "$MAILBOX" m j r
+    expect_rc 1
+    expect_out "could not clear the earlier reports under s3://bucket/etl-runner/reports/m/r/"
+    expect_out "AccessDenied"
     expect_no_task
 }
 

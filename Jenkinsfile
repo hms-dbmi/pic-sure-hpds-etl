@@ -107,6 +107,8 @@ pipeline {
                description: 'Size-scaled per-study allConcepts timeout (exit 124 when exceeded): this plus GENERATOR_TIMEOUT_SECONDS_PER_GB per GiB of the study\'s decoded data, never less than 7200 (2 h) nor more than 12600 (3.5 h, inside the generator job\'s own 4 h limit).')
         string(name: 'GENERATOR_TIMEOUT_SECONDS_PER_GB', defaultValue: '600',
                description: 'Seconds allowed per GiB of decoded data (default 10 minutes). Raise it if large studies time out while still making progress.')
+        string(name: 'GLOBAL_ALLCONCEPTS_TIMEOUT_SECONDS', defaultValue: '10800',
+               description: 'How long generate-global-all-concepts may run before it is failed as stuck (exit 124), inside that job\'s own 4 h limit. Passed explicitly: a downstream job left out of the build call gets the default from its previous build, not from its current Jenkinsfile.')
         string(name: 'MERGE_ALLCONCEPTS_PARALLELISM', defaultValue: '8',
                description: 'merge-allconcepts --parallelism: consent folders merged at once, 1-16')
         string(name: 'MERGE_ALLCONCEPTS_TIMEOUT_SECONDS', defaultValue: '14400',
@@ -222,6 +224,7 @@ pipeline {
                     when { expression { !UNPROCESSED_STUDIES.isEmpty() } }
                     steps {
                         script {
+                            orch().ensureRunnerImage()
                             orch().runPerStudyStage(
                                 title: 'SSTR load',
                                 key: 'sstr',
@@ -231,9 +234,11 @@ pipeline {
                                 paramsFor: { s -> [
                                     string(name: 'STUDY_ID', value: s.studyId),
                                     string(name: 'INPUT', value: s.input),
+                                    // Blank when the managed inputs have no Data Type column.
+                                    string(name: 'GENOMIC', value: s.genomic == null ? '' : "${s.genomic}"),
                                     string(name: 'BATCH_SIZE', value: params.BATCH_SIZE),
                                     string(name: 'RUN_ID', value: "${env.BUILD_TAG}-${s.studyId}"),
-                                    string(name: 'PREBUILT_IMAGE_TAR', value: env.RUNNER_IMAGE_TAR ?: ''),
+                                    string(name: 'PREBUILT_IMAGE_TAR', value: orch().ownRunnerImage()),
                                     string(name: 'ENV', value: params.ENV),
                                     booleanParam(name: 'SKIP_TESTS', value: true),
                                     booleanParam(name: 'PREFLIGHT_ONLY', value: params.PREFLIGHT_ONLY),
@@ -253,12 +258,14 @@ pipeline {
                     when { expression { !params.PREFLIGHT_ONLY } }
                     steps {
                         script {
+                            orch().ensureRunnerImage()
                             echo 'Generating global_AllConcepts.csv from populated database...'
                             orch().runDownstream(params.ALL_CONCEPTS_JOB, [
                                 string(name: 'OUTPUT', value: params.ALL_CONCEPTS_OUTPUT),
                                 string(name: 'MANAGED_INPUTS', value: orch().laterStageManagedInputs()),
                                 string(name: 'RUN_ID', value: "${env.BUILD_TAG}-all-concepts"),
-                                string(name: 'PREBUILT_IMAGE_TAR', value: env.RUNNER_IMAGE_TAR ?: ''),
+                                string(name: 'JOB_TIMEOUT_SECONDS', value: params.GLOBAL_ALLCONCEPTS_TIMEOUT_SECONDS.trim()),
+                                string(name: 'PREBUILT_IMAGE_TAR', value: orch().ownRunnerImage()),
                                 string(name: 'ENV', value: params.ENV),
                                 booleanParam(name: 'SKIP_TESTS', value: true),
                             ], 'downstream-artifacts/all-concepts')
@@ -270,12 +277,13 @@ pipeline {
                     when { expression { !UNPROCESSED_STUDIES.isEmpty() } }
                     steps {
                         script {
+                            orch().ensureRunnerImage()
                             echo 'Creating VCF indexes from genomic data...'
                             orch().runDownstream(params.VCF_INDEXES_JOB, [
                                 string(name: 'OUTPUT', value: params.VCF_INDEXES_OUTPUT),
                                 string(name: 'MANAGED_INPUTS', value: orch().laterStageManagedInputs()),
                                 string(name: 'RUN_ID', value: "${env.BUILD_TAG}-vcf-indexes"),
-                                string(name: 'PREBUILT_IMAGE_TAR', value: env.RUNNER_IMAGE_TAR ?: ''),
+                                string(name: 'PREBUILT_IMAGE_TAR', value: orch().ownRunnerImage()),
                                 string(name: 'ENV', value: params.ENV),
                                 booleanParam(name: 'SKIP_TESTS', value: true),
                                 booleanParam(name: 'PREFLIGHT_ONLY', value: params.PREFLIGHT_ONLY),
@@ -288,6 +296,7 @@ pipeline {
                     when { expression { !UNPROCESSED_STUDIES.isEmpty() } }
                     steps {
                         script {
+                            orch().ensureRunnerImage()
                             orch().runPerStudyStage(
                                 title: 'Per-study allConcepts',
                                 key: 'per-study-all-concepts',
@@ -303,7 +312,7 @@ pipeline {
                                     booleanParam(name: 'SKIP_ANALYSIS', value: params.SKIP_ANALYSIS),
                                     string(name: 'JOB_TIMEOUT_SECONDS', value: "${orch().generatorTimeoutSeconds(s.decodedBytes)}"),
                                     string(name: 'RUN_ID', value: "${env.BUILD_TAG}-allconcepts-${s.studyId}"),
-                                    string(name: 'PREBUILT_IMAGE_TAR', value: env.RUNNER_IMAGE_TAR ?: ''),
+                                    string(name: 'PREBUILT_IMAGE_TAR', value: orch().ownRunnerImage()),
                                     string(name: 'ENV', value: params.ENV),
                                     booleanParam(name: 'SKIP_TESTS', value: true),
                                     booleanParam(name: 'PREFLIGHT_ONLY', value: params.PREFLIGHT_ONLY),
@@ -324,6 +333,7 @@ pipeline {
                     when { expression { !params.PREFLIGHT_ONLY } }
                     steps {
                         script {
+                            orch().ensureRunnerImage()
                             echo 'Merging per-consent allConcepts files where needed...'
                             // A STUDY_ID reload loads that study whatever its ready flag, so merge
                             // exactly it; a sweep merges every ready (and not excluded) study. (The
@@ -336,7 +346,7 @@ pipeline {
                                 string(name: 'JOB_TIMEOUT_SECONDS', value: params.MERGE_ALLCONCEPTS_TIMEOUT_SECONDS.trim()),
                                 string(name: 'INSTANCE_TYPE', value: params.MERGE_ALLCONCEPTS_INSTANCE_TYPE.trim()),
                                 string(name: 'RUN_ID', value: "${env.BUILD_TAG}-merge-allconcepts"),
-                                string(name: 'PREBUILT_IMAGE_TAR', value: env.RUNNER_IMAGE_TAR ?: ''),
+                                string(name: 'PREBUILT_IMAGE_TAR', value: orch().ownRunnerImage()),
                                 string(name: 'ENV', value: params.ENV),
                                 booleanParam(name: 'SKIP_TESTS', value: true),
                             ], 'downstream-artifacts/merge-allconcepts')
@@ -353,12 +363,13 @@ pipeline {
                     when { expression { !params.PREFLIGHT_ONLY } }
                     steps {
                         script {
+                            orch().ensureRunnerImage()
                             orch().runDownstream(params.ALLCONCEPTS_MANIFEST_JOB, [
                                 string(name: 'INPUT', value: params.DATA_ROOT.trim()),
                                 string(name: 'GLOBAL_ALLCONCEPTS', value: params.ALL_CONCEPTS_OUTPUT.trim()),
                                 string(name: 'MANAGED_INPUTS', value: orch().laterStageManagedInputs()),
                                 string(name: 'RUN_ID', value: "${env.BUILD_TAG}-allconcepts-manifest"),
-                                string(name: 'PREBUILT_IMAGE_TAR', value: env.RUNNER_IMAGE_TAR ?: ''),
+                                string(name: 'PREBUILT_IMAGE_TAR', value: orch().ownRunnerImage()),
                                 string(name: 'ENV', value: params.ENV),
                                 booleanParam(name: 'SKIP_TESTS', value: true),
                             ], 'downstream-artifacts/allconcepts-manifest',
