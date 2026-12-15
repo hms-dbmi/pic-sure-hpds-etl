@@ -128,14 +128,16 @@ STAGED=$("$DOCKER" exec "$CONTAINER" stat -c %s "$STAGE_DIR/dump" | tr -d '[:spa
 # Statements naming roles or databases that do not exist here, psql meta-commands a newer pg_dump
 # writes that psql 16 does not know, and an older pg_dump's CREATE SCHEMA public (which already
 # exists). COPY data blocks pass through untouched.
+# Cluster-wide statements go too: a --clean --create dump of a database named postgres starts with
+# DROP DATABASE postgres, which runs from the scratch database and removes the server's own.
 "$DOCKER" exec -i -u postgres "$CONTAINER" sh -c "cat > $STAGE_DIR/filter.awk" <<'AWK' || pdb_die "could not stage the dump filter"
 incopy { print; if ($0 == "\\.") incopy = 0; next }
 /^COPY .* FROM stdin;$/ { incopy = 1; print; next }
 /^ALTER .* OWNER TO / { next }
 /^(GRANT|REVOKE) / { next }
 /^ALTER DEFAULT PRIVILEGES / { next }
-/^CREATE DATABASE / { next }
-/^ALTER DATABASE / { next }
+/^(CREATE|ALTER|DROP) (DATABASE|ROLE|USER|GROUP|TABLESPACE) / { next }
+/^ALTER SYSTEM / { next }
 /^\\(connect|restrict|unrestrict)( |$)/ { next }
 /^SET transaction_timeout/ { next }
 /^COMMENT ON EXTENSION / { next }

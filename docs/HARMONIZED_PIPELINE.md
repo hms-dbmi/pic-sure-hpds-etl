@@ -165,7 +165,7 @@ until another dump is named.
 ```
 copy exactly the S3 version checked into the container (size checked against S3)
   ─▶ restore into a scratch database harmonized_<id>_restore
-       plain SQL through psql, without ownership/privilege statements, CREATE DATABASE or \connect;
+       plain SQL through psql, without ownership/privilege statements, \connect or cluster-wide statements (database, role, tablespace, ALTER SYSTEM);
        pg_dump custom format through pg_restore --no-owner --no-privileges
   ─▶ move decoded.* into harmonized_<id> (indexed on source_study_accession);
      dict.metadata, if any, becomes harmonized_<id>._metadata; record _load_state

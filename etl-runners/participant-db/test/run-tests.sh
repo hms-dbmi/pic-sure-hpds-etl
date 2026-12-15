@@ -988,6 +988,19 @@ given_loaded() { echo t > "$STUB_STATE/hrmn_loaded"; echo "$HRMN_URI $1" > "$STU
 run_hrmn() { touch_log; RC=0; OUT=$("$PDB/harmonized-load.sh" test "${1:-dcc}" "${2:-$HRMN_URI}" 2>&1) || RC=$?; }
 psql_ran() { grep -qF -- "$1" "$STUB_STATE/psql.log"; }
 
+hrmn_filter_drops_cluster_wide_statements() {
+    given_running_db; given_dump
+    run_hrmn
+    expect_rc 0
+    local out
+    out=$(printf '%s\n' 'DROP DATABASE postgres;' 'DROP DATABASE IF EXISTS etl_db;' 'CREATE DATABASE postgres WITH TEMPLATE = template0;' \
+        'ALTER DATABASE postgres OWNER TO x;' 'DROP ROLE IF EXISTS hpds_etl;' 'CREATE ROLE dcc;' "ALTER ROLE dcc WITH PASSWORD 'x';" \
+        'CREATE TABLESPACE t LOCATION '"'/x'"';' "ALTER SYSTEM SET x = 'y';" '\connect postgres' \
+        'CREATE TABLE public.subject (id int);' 'COPY public.subject (id) FROM stdin;' 'DROP DATABASE in data' '\.' \
+        | awk -f "$STUB_STATE/staged/filter.awk")
+    check [ "$out" == "$(printf '%s\n' 'CREATE TABLE public.subject (id int);' 'COPY public.subject (id) FROM stdin;' 'DROP DATABASE in data' '\.')" ]
+}
+
 hrmn_loads_a_new_dump_and_swaps_it_in_one_transaction() {
     given_running_db; given_dump
     run_hrmn
