@@ -49,11 +49,14 @@ MANAGED_INPUTS_COLUMNS = ['Study Abbreviated Name', 'Study Identifier', 'Data is
 def resolveStudies() {
     // Catch an unusable location before anything is provisioned: a local path resolves inside the
     // runner container and is destroyed with the instance.
-    for (p in ['ALL_CONCEPTS_OUTPUT', 'VCF_INDEXES_OUTPUT', 'DATA_ROOT', 'MANAGED_INPUTS']) {
+    for (p in ['VCF_INDEXES_OUTPUT', 'DATA_ROOT', 'MANAGED_INPUTS']) {
         if (!"${params[p] ?: ''}".trim().startsWith('s3://')) {
             error("${p} must be an s3:// URI, got '${params[p] ?: ''}'." +
                   (p == 'MANAGED_INPUTS' ? ' The study list comes from it, and every later stage reads it on its runner.' : ''))
         }
+    }
+    if (!globalAllConceptsOutput().startsWith('s3://')) {
+        error("ALL_CONCEPTS_OUTPUT must be an s3:// URI or blank, got '${params.ALL_CONCEPTS_OUTPUT}'.")
     }
     // Fail now on a bad value, not after the DB is up.
     studyConcurrency()
@@ -900,6 +903,12 @@ static boolean isGenomic(String dataType) {
 @NonCPS
 static Map harmonizations() {
     return [dcc: [column: 'DCC Harmonized', dir: 'dcc_harmonized', dump: 'DCC_harmonized_backup.sql']]
+}
+
+// Where global_AllConcepts.csv is written and read: ALL_CONCEPTS_OUTPUT, or {DATA_ROOT}/global/ when
+// that is blank.
+def globalAllConceptsOutput() {
+    return params.ALL_CONCEPTS_OUTPUT?.trim() ?: "${params.DATA_ROOT.trim().replaceAll('/+$', '')}/global/"
 }
 
 // The harmonizations a study (a map with harmonizations, as readManagedInputs returns it) is not marked

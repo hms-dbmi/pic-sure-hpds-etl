@@ -94,8 +94,8 @@ pipeline {
                description: 'Standalone only: EC2 instance type for merge-allconcepts.')
         string(name: 'ALLCONCEPTS_MANIFEST_JOB', defaultValue: 'generate-allconcepts-manifest',
                description: 'Standalone only: Jenkins job that writes the versioned allConcepts_manifest.csv at DATA_ROOT')
-        string(name: 'ALL_CONCEPTS_OUTPUT', defaultValue: 's3://bdc-etl-data-d0d6191/avillach-73-bdcatalyst-etl/global_allconcepts/',
-               description: 'Standalone only: where global_AllConcepts.csv is, for the manifest\'s _global row (as the permanent pipeline writes it).')
+        string(name: 'ALL_CONCEPTS_OUTPUT', defaultValue: '',
+               description: 'Standalone only: where global_AllConcepts.csv is, for the manifest\'s _global row (as the permanent pipeline writes it). Blank: {DATA_ROOT}/global/.')
         string(name: 'DB_START_JOB', defaultValue: 'participant-db-start',
                description: 'Standalone only: Jenkins job that runs etl-runners/participant-db/Jenkinsfile.start (only reads it here: no run id, nothing replaced)')
         choice(name: 'ENV', choices: ['development'],
@@ -172,6 +172,7 @@ pipeline {
             when { expression { !params.PREFLIGHT_ONLY } }
             steps {
                 script {
+                    ensureResolved()
                     def downstream = build(job: params.HARMONIZED_DB_LOAD_JOB, wait: true, propagate: false, parameters: [
                         string(name: 'HARMONIZATION', value: env.HRMN_ID),
                         string(name: 'DUMP_URI', value: env.HRMN_SOURCE_DUMP),
@@ -191,6 +192,7 @@ pipeline {
             when { expression { !params.PREFLIGHT_ONLY } }
             steps {
                 script {
+                    ensureResolved()
                     if (standalone()) {
                         orch().ensureRunnerImage()
                     }
@@ -219,6 +221,7 @@ pipeline {
             when { expression { standalone() && !params.PREFLIGHT_ONLY } }
             steps {
                 script {
+                    ensureResolved()
                     orch().runDownstream(params.MERGE_ALLCONCEPTS_JOB, [
                         string(name: 'INPUT', value: env.HRMN_DATA_ROOT),
                         string(name: 'MANAGED_INPUTS', value: params.MANAGED_INPUTS.trim()),
@@ -239,9 +242,10 @@ pipeline {
             when { expression { standalone() && !params.PREFLIGHT_ONLY } }
             steps {
                 script {
+                    ensureResolved()
                     orch().runDownstream(params.ALLCONCEPTS_MANIFEST_JOB, [
                         string(name: 'INPUT', value: env.HRMN_DATA_ROOT),
-                        string(name: 'GLOBAL_ALLCONCEPTS', value: params.ALL_CONCEPTS_OUTPUT.trim()),
+                        string(name: 'GLOBAL_ALLCONCEPTS', value: orch().globalAllConceptsOutput()),
                         string(name: 'MANAGED_INPUTS', value: params.MANAGED_INPUTS.trim()),
                         string(name: 'RUN_ID', value: "${orch().runTag()}-allconcepts-manifest"),
                         string(name: 'PREBUILT_IMAGE_TAR', value: imageTar()),
@@ -333,6 +337,15 @@ def resolveHarmonizedStudies() {
         (requested ? " (${studies.size()} study/studies)" : " sweep (${studies.size()})")
     echo "Harmonization ${id}: source ${dump}" + (env.HRMN_KEEP_LOADED == 'true' ? ' (unless another is loaded)' : '')
     echo "Studies (${studies.size()}): ${env.HRMN_STUDIES}"
+}
+
+// A build restarted from a later stage skipped 'Resolve studies', and with it the HRMN_* settings the
+// stages hand on: settles them again (managed inputs are read anew).
+def ensureResolved() {
+    if (!env.HRMN_ID) {
+        echo "This build skipped 'Resolve studies' (restarted from a later stage?): resolving the studies now."
+        resolveHarmonizedStudies()
+    }
 }
 
 // downstream-artifacts/study-outcomes/harmonized-<id>.tsv: each study's outcome from the job's

@@ -102,8 +102,8 @@ pipeline {
                description: 'Validate every study\'s inputs and stop, without provisioning anything (the participant DB included)')
         string(name: 'ALL_CONCEPTS_JOB', defaultValue: 'generate-global-all-concepts',
                description: 'Jenkins job that runs the generate-global-all-concepts runner')
-        string(name: 'ALL_CONCEPTS_OUTPUT', defaultValue: 's3://bdc-etl-data-d0d6191/avillach-73-bdcatalyst-etl/global_allconcepts/',
-               description: 'Output location for global_AllConcepts.csv. Must be an s3:// URI: a local path resolves inside the runner container and is destroyed with it.')
+        string(name: 'ALL_CONCEPTS_OUTPUT', defaultValue: '',
+               description: 'Output location for global_AllConcepts.csv (s3://). Blank: {DATA_ROOT}/global/. A local path resolves inside the runner container and is destroyed with it.')
         string(name: 'VCF_INDEXES_JOB', defaultValue: 'create-vcf-indexes',
                description: 'Jenkins job that runs the create-vcf-indexes runner')
         string(name: 'VCF_INDEXES_OUTPUT', defaultValue: 's3://bdc-etl-data-d0d6191/avillach-73-bdcatalyst-etl/vcf_indexes/',
@@ -281,7 +281,7 @@ pipeline {
                             orch().ensureRunnerImage()
                             echo 'Generating global_AllConcepts.csv from populated database...'
                             orch().runDownstream(params.ALL_CONCEPTS_JOB, [
-                                string(name: 'OUTPUT', value: params.ALL_CONCEPTS_OUTPUT),
+                                string(name: 'OUTPUT', value: orch().globalAllConceptsOutput()),
                                 string(name: 'MANAGED_INPUTS', value: orch().laterStageManagedInputs()),
                                 string(name: 'RUN_ID', value: "${env.BUILD_TAG}-all-concepts"),
                                 string(name: 'JOB_TIMEOUT_SECONDS', value: params.GLOBAL_ALLCONCEPTS_TIMEOUT_SECONDS.trim()),
@@ -403,7 +403,7 @@ pipeline {
                             orch().ensureRunnerImage()
                             orch().runDownstream(params.ALLCONCEPTS_MANIFEST_JOB, [
                                 string(name: 'INPUT', value: params.DATA_ROOT.trim()),
-                                string(name: 'GLOBAL_ALLCONCEPTS', value: params.ALL_CONCEPTS_OUTPUT.trim()),
+                                string(name: 'GLOBAL_ALLCONCEPTS', value: orch().globalAllConceptsOutput()),
                                 string(name: 'MANAGED_INPUTS', value: orch().laterStageManagedInputs()),
                                 string(name: 'RUN_ID', value: "${env.BUILD_TAG}-allconcepts-manifest"),
                                 string(name: 'PREBUILT_IMAGE_TAR', value: orch().ownRunnerImage()),

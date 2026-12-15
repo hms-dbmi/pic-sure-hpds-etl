@@ -166,7 +166,7 @@ gate: nothing is provisioned or loaded until the suites pass. Downstream jobs sk
 Reads the managed inputs CSV from S3 to build the list of studies to process, and validates the
 run's parameters before anything is provisioned:
 
-- `ALL_CONCEPTS_OUTPUT`, `VCF_INDEXES_OUTPUT`, `DATA_ROOT` and `MANAGED_INPUTS` must be `s3://`;
+- `ALL_CONCEPTS_OUTPUT` (when set), `VCF_INDEXES_OUTPUT`, `DATA_ROOT` and `MANAGED_INPUTS` must be `s3://`;
 - `STUDY_CONCURRENCY` 1-50, `MERGE_ALLCONCEPTS_PARALLELISM` 1-16,
   `MERGE_ALLCONCEPTS_TIMEOUT_SECONDS` at most 28800 (inside the merge job's own 9 h limit, less
   1 h for provisioning and teardown; its one retry on exit 4 gets only what is left of the 9 h),
@@ -912,7 +912,7 @@ Data paths below are under `s3://bdc-etl-data-d0d6191/avillach-73-bdcatalyst-etl
 | `STUDY_CONCURRENCY` | `5` | Most per-study builds (and EC2 runners) at once, 1-50: per-study allConcepts always, the SSTR load with `PARALLEL_STUDY_LOADS`; the rest wait for a free slot |
 | `PREFLIGHT_ONLY` | `false` | Validate inputs and stop without provisioning (see [Pre-flight Only](#pre-flight-only)) |
 | `ALL_CONCEPTS_JOB` | `generate-global-all-concepts` | Global AllConcepts runner job |
-| `ALL_CONCEPTS_OUTPUT` | `…/global_allconcepts/` | Output location for global AllConcepts (must be `s3://`) |
+| `ALL_CONCEPTS_OUTPUT` | (blank) | Output location for global AllConcepts (`s3://`); blank is `{DATA_ROOT}/global/` |
 | `VCF_INDEXES_JOB` | `create-vcf-indexes` | VCF index runner job |
 | `HARMONIZED_PIPELINE_JOB` | `harmonized-etl-pipeline` | Called for the run's studies marked for a harmonization ([Harmonized Data Sets](#harmonized-data-sets)); blank skips it |
 | `VCF_INDEXES_OUTPUT` | `…/vcf_indexes/` | Output location for VCF indexes (must be `s3://`) |
