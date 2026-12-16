@@ -87,6 +87,7 @@ SID       = "Study Identifier"
 READY     = "Data is ready to process"
 DATA_TYPE = "Data Type"
 PROCESSED = "Data Processed"
+STUDY_TYPE = "Study Type"  # optional; "public" (any case) marks a public study
 
 REQUIRED = [ABV, SID, READY, DATA_TYPE, PROCESSED]
 INCLUDE_PROCESSED = sys.argv[2] == "true"
@@ -116,7 +117,8 @@ with open(sys.argv[1], newline="", encoding="utf-8-sig") as fh:
         # processed studies are included.
         ready = yes_no(row, READY, sid)
         processed = yes_no(row, PROCESSED, sid) and not INCLUDE_PROCESSED
-        print(f"{abv}\t{sid}\t{'processed' if ready and processed else 'ready' if ready else 'skip'}")
+        kind = "public" if (row.get(STUDY_TYPE) or "").strip().lower() == "public" else "dbgap"
+        print(f"{abv}\t{sid}\t{'processed' if ready and processed else 'ready' if ready else 'skip'}\t{kind}")
 PY
 ) || { fail "could not parse managed-inputs as CSV"; summary; exit 1; }
 
@@ -156,6 +158,8 @@ fi
 #                                         else {studyid}*Subject*data_dict*.xml)
 # A study with neither an SSTR nor a Subject.MULTI is skipped at run time. That is a warning here,
 # not a failure: the job still migrates every other study and reports the ones it could not.
+# A public study (Study Type public) has no SSTR or MULTI files: it loads from its patient mapping
+# alone, so only the mapping is checked.
 # Probing is two S3 round trips per study (~3s), and done one study at a time it took 28 minutes
 # for ~580 studies. probe_study runs PARALLELISM at once, each writing $PROBES/<n>; the results
 # are then printed in managed-inputs order, so the output reads exactly as a serial run's.
@@ -166,13 +170,14 @@ READY_STUDIES="$PROBES/ready.tsv"
 awk -F'\t' '$3=="ready"' <<<"$STUDIES" > "$READY_STUDIES"
 
 probe_study() {
-  local n="$1" abv sid state abv_upper mapping listing sstr_file subject_multi sample_multi data_dict mapping_ok
-  IFS=$'\t' read -r abv sid state < <(sed -n "${n}p" "$READY_STUDIES")
+  local n="$1" abv sid state kind abv_upper mapping listing sstr_file subject_multi sample_multi data_dict mapping_ok
+  IFS=$'\t' read -r abv sid state kind < <(sed -n "${n}p" "$READY_STUDIES")
 
   abv_upper=$(printf '%s' "$abv" | tr '[:lower:]' '[:upper:]')
   mapping="$DATA_FOLDER/${sid}/legacy/data/${abv_upper}_PatientMapping.v2.csv"
 
-  listing=$(uri_ls "$DATA_FOLDER/${sid}/rawData" 2>/dev/null || true)
+  # A public study's rawData is never read.
+  [[ "$kind" == public ]] && listing="" || listing=$(uri_ls "$DATA_FOLDER/${sid}/rawData" 2>/dev/null || true)
   # Four naming families, all the same NHLBI artifact (canonical sstr_*, the alternative
   # {sid}*telemetry_report.tsv, legacy SSTR__sstr_* and BDC-ingestion-only__sstr_* folder-flattened
   # copies); match case-insensitively, preferring the canonical name, then the telemetry report --
@@ -215,10 +220,11 @@ echo ""
 echo "  Per-study inputs:"
 SSTR_STUDIES=0
 MULTI_STUDIES=0
+PUBLIC_STUDIES=0
 NO_SOURCE_STUDIES=0
 n=0
 
-while IFS=$'\t' read -r abv sid state; do
+while IFS=$'\t' read -r abv sid state kind; do
   n=$((n + 1))
   abv_upper=$(printf '%s' "$abv" | tr '[:lower:]' '[:upper:]')
   mapping="$DATA_FOLDER/${sid}/legacy/data/${abv_upper}_PatientMapping.v2.csv"
@@ -230,7 +236,10 @@ while IFS=$'\t' read -r abv sid state; do
   fi
   IFS="$US" read -r sstr_file subject_multi sample_multi data_dict mapping_ok < "$PROBES/$n"
 
-  if [[ -n "$sstr_file" ]]; then
+  if [[ "$kind" == public ]]; then
+    PUBLIC_STUDIES=$((PUBLIC_STUDIES + 1))
+    route="public"
+  elif [[ -n "$sstr_file" ]]; then
     SSTR_STUDIES=$((SSTR_STUDIES + 1))
     route="sstr"
     note "$sid ($abv): found SSTR file '$sstr_file'"
@@ -258,6 +267,7 @@ done < "$READY_STUDIES"
 
 echo ""
 note "$SSTR_STUDIES study/studies will load from their SSTR, $MULTI_STUDIES from their MULTI files, "
+note "$PUBLIC_STUDIES public study/studies from their patient mapping alone, "
 note "$NO_SOURCE_STUDIES have no participant source and will be skipped"
 
 summary
