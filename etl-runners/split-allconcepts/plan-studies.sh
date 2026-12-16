@@ -16,7 +16,10 @@
 #   studies.tsv  one study per line: <study_id> TAB <abbreviation> TAB <mapping_uri>
 #
 # Environment:
-#   DATA_ROOT          required  s3://bucket/prefix holding {study_id}/legacy/allConcepts/
+#   DATA_ROOT          required  s3://bucket/prefix holding
+#                                {study_id}/legacy/allConcepts/{study_id,,}_allConcepts_new_search_with_data_analyzer.csv
+#                                (the file name has the study id in lowercase: open_access-1000Genomes's is
+#                                open_access-1000genomes_allConcepts_...; a phs id is lowercase already)
 #   LARGE_STUDY_GB     default 5; 0 sends every study to the pool lane
 #   HEAD_PARALLELISM   default 16 concurrent S3 HEAD requests
 #   AWS_REGION         default us-east-1
@@ -72,6 +75,12 @@ head_one() {
 }
 export -f head_one
 
+# The legacy allConcepts input of study $1, relative to DATA_ROOT. tr, not ${1,,}: macOS bash is 3.2.
+input_key() {
+  printf '%s/legacy/allConcepts/%s_allConcepts_new_search_with_data_analyzer.csv' \
+    "$1" "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+}
+
 n=0
 : > "$WORK/requests"
 : > "$WORK/studies"
@@ -81,7 +90,7 @@ while IFS=$'\t' read -r sid abv mapping || [[ -n "$sid" ]]; do
   n=$((n + 1))
   printf '%s\t%s\t%s\t%s\n' "$n" "$sid" "$abv" "$mapping" >> "$WORK/studies"
   if [[ "$sid" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]]; then
-    key="${PREFIX:+$PREFIX/}$sid/legacy/allConcepts/${sid}_allConcepts_new_search_with_data_analyzer.csv"
+    key="${PREFIX:+$PREFIX/}$(input_key "$sid")"
     printf '%s %s %s %s\n' "$n" "$key" "$BUCKET" "$WORK" >> "$WORK/requests"
   else
     echo "invalid" > "$WORK/$n"
@@ -100,7 +109,7 @@ printf 'study_id\tabbreviation\tinput_uri\treason\n' > "$OUT/missing.tsv"
 : > "$WORK/planned"
 errors=0
 while IFS=$'\t' read -r i sid abv mapping; do
-  input="$DATA_ROOT/$sid/legacy/allConcepts/${sid}_allConcepts_new_search_with_data_analyzer.csv"
+  input="$DATA_ROOT/$(input_key "$sid")"
   read -r kind detail < "$WORK/$i" 2>/dev/null || { kind=error; detail="no result recorded for the HEAD request"; }
   case "$kind" in
     ok)

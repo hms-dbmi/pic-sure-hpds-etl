@@ -109,7 +109,7 @@ variable "input_uri" {
   type        = string
   description = <<-EOT
     --input: S3 URI of the study's allConcepts CSV, e.g.
-    s3://bdc-etl-data-d0d6191/avillach-73-bdcatalyst-etl/{study_id}/legacy/allConcepts/{study_id}_allConcepts_new_search_with_data_analyzer.csv
+    s3://bdc-etl-data-d0d6191/avillach-73-bdcatalyst-etl/{study_id}/legacy/allConcepts/{study_id,,}_allConcepts_new_search_with_data_analyzer.csv (study id lowercased)
   EOT
 }
 

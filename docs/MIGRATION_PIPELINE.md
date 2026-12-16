@@ -166,7 +166,7 @@ prefix itself):
 {DATA_ROOT}/
 └── {study_id}/
     ├── legacy/
-    │   ├── allConcepts/{study_id}_allConcepts_new_search_with_data_analyzer.csv   split input
+    │   ├── allConcepts/{study_id,,}_allConcepts_new_search_with_data_analyzer.csv   split input (study id lowercased)
     │   └── data/{ABV}_PatientMapping.v2.csv                   participants-migration input
     ├── rawData/sstr_{study_id}.{v}.txt                        SSTR (preferred source; or
     │                                                          {study_id}*telemetry_report.tsv)
@@ -494,7 +494,7 @@ had warnings.
 
 | File | Source | Description |
 |------|--------|-------------|
-| Legacy allConcepts CSV | `{DATA_ROOT}/{study_id}/legacy/allConcepts/{study_id}_allConcepts_new_search_with_data_analyzer.csv` | The study's unified allConcepts file |
+| Legacy allConcepts CSV | `{DATA_ROOT}/{study_id}/legacy/allConcepts/{study_id,,}_allConcepts_new_search_with_data_analyzer.csv` | The study's unified allConcepts file. The file name has the study id in lowercase (`open_access-1000Genomes` → `open_access-1000genomes_allConcepts_...`) |
 | `{studyid}_hpds_id_mapping.csv` | `{DATA_ROOT}/{study_id}/mappings/<build-tag>/` | Maps legacy ids to new HPDS ids |
 | `consents` table | Participant database | Consent assignments for the study |
 
