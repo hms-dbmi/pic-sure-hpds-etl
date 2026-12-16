@@ -13,10 +13,10 @@ import java.util.Locale;
 import java.util.regex.Pattern;
 
 /**
- * dbGaP study summaries kept with each study, so the volatile SSTR API is asked for a study version
- * only once. Summaries fetched by QA are written to {@code {root}/{study_id}/qa/{study_id}_{version}_summary.json}
- * (e.g. {@code .../phs000001/qa/phs000001_v1_summary.json}), apart from the curated source data. A file
- * holds the summary's {@code study} object (or the API's whole response; both are read). Thread-safe.
+ * dbGaP study summaries kept with each study, staged by hand: dbGaP's API is not asked. Earlier runs
+ * cached the summaries they fetched at {@code {root}/{study_id}/qa/{study_id}_{version}_summary.json}
+ * (e.g. {@code .../phs000001/qa/phs000001_v1_summary.json}); those are still read. A file holds the
+ * summary's {@code study} object (or the API's whole response; both are read). Thread-safe.
  *
  * <p>Read, in order: that file; the same name under {@code {root}/{study_id}/rawData/} (where
  * summaries are staged, and where earlier runs cached them); else a summary staged there under the
@@ -50,7 +50,7 @@ final class SummaryCache {
         this.root = root.endsWith("/") ? root : root + "/";
     }
 
-    /** Where a fetched summary is cached: e.g. {@code s3://bucket/root/phs000001/qa/phs000001_v1_summary.json}. */
+    /** Where earlier runs cached a fetched summary: e.g. {@code s3://bucket/root/phs000001/qa/phs000001_v1_summary.json}. */
     String uri(String studyId, String version) {
         return root + studyId + "/qa/" + fileName(studyId, version);
     }
@@ -127,10 +127,5 @@ final class SummaryCache {
         } catch (RuntimeException e) {
             return new Entry(uri, null, e.getClass().getSimpleName() + ": " + e.getMessage());
         }
-    }
-
-    /** Writes the summary's {@code study} object, indented. Throws on failure. */
-    void write(String studyId, String version, JsonNode study) throws IOException {
-        io.writeOutput(uri(studyId, version), mapper.writerWithDefaultPrettyPrinter().writeValueAsBytes(study));
     }
 }

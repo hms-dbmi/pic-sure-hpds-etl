@@ -233,7 +233,7 @@ block so `make` picks it up automatically; the orchestrators pass it to every jo
    | `iam_role_name`          | Instance profile role (and the agent's role) in that account         |
    | `iam_instance_profile_name` | Existing instance profile wrapping that role; blank creates one per run |
    | `vpc_id` / `subnet_id`   | Target VPC; blank `subnet_id` uses its lowest-id subnet — pin it     |
-   | `vpc_security_group_ids` | Runner security group(s); the only sources allowed to reach the DB. Must allow HTTPS egress to `www.ncbi.nlm.nih.gov` for `qa-consent-counts` and `qa-pipeline-counts` (see [docs/JENKINS.md](../docs/JENKINS.md#qa-consent-counts-network-egress)) |
+   | `vpc_security_group_ids` | Runner security group(s); the only sources allowed to reach the DB. Must allow HTTPS egress to `www.ncbi.nlm.nih.gov` for `qa-consent-counts` (see [docs/JENKINS.md](../docs/JENKINS.md#qa-consent-counts-network-egress)) |
    | `ami_owner_id` / `ami_name_pattern` | AMI: the SRCE RHEL9 golden image (bootstraps assume podman and RHEL9 module streams) |
 
    Also check the bucket in each `terraform/*.backend.tfvars`, the backup bucket/prefix in

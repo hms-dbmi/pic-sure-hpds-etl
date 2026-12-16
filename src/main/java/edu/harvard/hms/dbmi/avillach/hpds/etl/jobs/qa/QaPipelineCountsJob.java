@@ -43,11 +43,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Function;
 import java.util.stream.Stream;
 
 /**
@@ -62,26 +60,19 @@ import java.util.stream.Stream;
  *       give ({@code --run-counts}, collected by the orchestrator), against {@code subject_count}.</li>
  * </ul>
  *
- * <p>Summaries are read from {@code {data-root}/{study_id}/qa/{study_id}_{version}_summary.json}, where QA
- * caches those it fetches, else from the same name or a {@code {study_id}*study_summary.json} under
- * {@code {study_id}/rawData/}, where they are staged (see {@link SummaryCache}). What to do about a study with no usable summary file is
- * {@code --fetch-missing-summaries}:
- * <ul>
- *   <li>false (the default): nothing is asked of dbGaP, and each such study fails QA (SUMMARY_MISSING);</li>
- *   <li>true: they are asked of dbGaP's SSTR API -- one at a time by default, paced and retried gently
- *       (see {@link DbgapBatchLookup}), until {@code --dbgap-deadline-seconds} -- and each answer is stored
- *       under {@code qa/} at once ({@code --cache-summaries}), so a later run does not ask again.</li>
- * </ul>
- * The DB counts, the run counts and the summary files are read in parallel.
+ * <p>Summaries are read from {@code {data-root}/{study_id}/rawData/{study_id}_{version}_summary.json} or a
+ * {@code {study_id}*study_summary.json} beside it, where they are staged, or from
+ * {@code {study_id}/qa/}, where earlier runs cached those they fetched (see {@link SummaryCache}). dbGaP's
+ * API is never asked: a study with no usable summary file fails QA (SUMMARY_MISSING) and is flagged
+ * for manual intervention (metric {@code manualIntervention}: what to stage, and where). The DB counts,
+ * the run counts and the summary files are read in parallel.
  *
- * <p>Read-only, apart from the cached summaries. Outcomes:
+ * <p>Read-only. Outcomes:
  * <ul>
  *   <li>every count matches: exit 0;</li>
- *   <li>any discrepancy (see {@link Status}), a study failed for having no summary file (SUMMARY_MISSING),
- *       or one dbGaP gave no summary for (UNVERIFIED): a WARNING per study and finding,
- *       SUCCESS_WITH_WARNINGS (validate.sh exits 10: the build is UNSTABLE);</li>
- *   <li>fetching from dbGaP, and no study with a usable version has a summary at all (none cached, and
- *       dbGaP answered for none): exit 4, with the report files still written.</li>
+ *   <li>any discrepancy (see {@link Status}), including a study with no summary file (SUMMARY_MISSING):
+ *       a WARNING per study and finding, SUCCESS_WITH_WARNINGS (validate.sh exits 10: the build is
+ *       UNSTABLE).</li>
  * </ul>
  *
  * <p>Writes into the reports directory, beside the JSON report: {@value PipelineCountsReport#COUNTS_FILE},
@@ -94,13 +85,6 @@ import java.util.stream.Stream;
 @ConditionalOnProperty(name = "etl.jobs.qa-pipeline-counts.enabled", havingValue = "true")
 public class QaPipelineCountsJob extends AbstractJob<QaPipelineCountsJob.Output> {
 
-    /** One at a time: dbGaP's gateway answers 502 when sent several at once. */
-    static final int DEFAULT_CONCURRENCY = 1;
-    /**
-     * 6 hours: dbGaP is volatile, so an outage is waited out this long before the pipeline's end moves
-     * on; what is not fetched by then is UNVERIFIED and fetched by a later run.
-     */
-    static final int DEFAULT_DEADLINE_SECONDS = 21600;
     static final int DEFAULT_CACHE_CONCURRENCY = 8;
     static final int MAX_CACHE_CONCURRENCY = 64;
 
@@ -119,27 +103,17 @@ public class QaPipelineCountsJob extends AbstractJob<QaPipelineCountsJob.Output>
     private final IoResolver io;
     private final DelimitedReader delimitedReader;
     private final ObjectMapper mapper;
-    private final Function<DbgapStudyClient.Config, DbgapStudySource> sourceFactory;
 
     @Autowired
     public QaPipelineCountsJob(ManagedInputsService managedInputsService, ConsentRepository consents,
                                SampleRepository samples, IoResolver io, DelimitedReader delimitedReader,
                                ObjectMapper mapper) {
-        this(managedInputsService, consents, samples, io, delimitedReader, mapper,
-                config -> new DbgapStudyClient(config, mapper));
-    }
-
-    /** For tests: {@code sourceFactory} builds the dbGaP source from the run's client settings. */
-    QaPipelineCountsJob(ManagedInputsService managedInputsService, ConsentRepository consents,
-                        SampleRepository samples, IoResolver io, DelimitedReader delimitedReader, ObjectMapper mapper,
-                        Function<DbgapStudyClient.Config, DbgapStudySource> sourceFactory) {
         this.managedInputsService = managedInputsService;
         this.consents = consents;
         this.samples = samples;
         this.io = io;
         this.delimitedReader = delimitedReader;
         this.mapper = mapper;
-        this.sourceFactory = sourceFactory;
     }
 
     @Override
@@ -154,11 +128,11 @@ public class QaPipelineCountsJob extends AbstractJob<QaPipelineCountsJob.Output>
 
     @Override
     public JobExpectations expectations() {
-        List<ParamSpec> params = new ArrayList<>(List.of(
+        List<ParamSpec> params = List.of(
                 ParamSpec.required("data-root",
-                        "Root of the per-study folders: summaries are cached at "
-                                + "{data-root}/{study_id}/qa/{study_id}_{version}_summary.json (also read: the same "
-                                + "name, or {study_id}*study_summary.json, under {study_id}/rawData/)",
+                        "Root of the per-study folders: summaries are read from "
+                                + "{data-root}/{study_id}/rawData/{study_id}_{version}_summary.json or "
+                                + "{study_id}*study_summary.json (also: the same name under {study_id}/qa/)",
                         "s3://bdc-etl-data-d0d6191/avillach-73-bdcatalyst-etl/BAM_testing"),
                 ParamSpec.optional("run-counts",
                         "This run's counts per consent group from its job reports and final report: a CSV with "
@@ -173,28 +147,17 @@ public class QaPipelineCountsJob extends AbstractJob<QaPipelineCountsJob.Output>
                         "Comma-separated study ids to check; blank checks every ready study", "phs000200,phs001412"),
                 ParamSpec.optional("cache-concurrency",
                         "Cached summaries read at once (1-" + MAX_CACHE_CONCURRENCY + "; default "
-                                + DEFAULT_CACHE_CONCURRENCY + ")", "8"),
-                ParamSpec.optional("fetch-missing-summaries",
-                        "true: ask dbGaP's SSTR API for each study with no usable summary file (and cache the "
-                                + "answer). false (the default): fail each such study's QA (SUMMARY_MISSING)",
-                        "false"),
-                ParamSpec.optional("cache-summaries",
-                        "Store each summary fetched from dbGaP in the cache (default true)", "true")));
-        params.addAll(DbgapParams.specs(DEFAULT_CONCURRENCY, DEFAULT_DEADLINE_SECONDS));
+                                + DEFAULT_CACHE_CONCURRENCY + ")", "8"));
         return JobExpectations.of(params, List.of(
                 PipelineCountsReport.COUNTS_FILE + ", " + PipelineCountsReport.DISCREPANCIES_FILE + ", "
                         + PipelineCountsReport.STUDIES_FILE + " and " + PipelineCountsReport.MARKDOWN_FILE
-                        + " in the reports directory; summaries fetched from dbGaP (--fetch-missing-summaries) cached "
-                        + "under data-root; a WARNING per study and finding; exit 4 when fetching and no study has a "
-                        + "summary"));
+                        + " in the reports directory; a WARNING per study and finding; each study with no summary "
+                        + "file flagged for manual intervention (SUMMARY_MISSING)"));
     }
 
     @Override
     protected void validateInput(JobContext ctx, ValidationReport report) {
-        DbgapParams.validate(ctx, report);
         DbgapParams.intParam(ctx, report, "cache-concurrency", 1, MAX_CACHE_CONCURRENCY);
-        validateBooleanParam(ctx, report, "cache-summaries");
-        validateBooleanParam(ctx, report, "fetch-missing-summaries");
         String pipeline = Strings.trimToNull(ctx.get("source-pipeline", ""));
         if (pipeline != null && !List.of("migration", "permanent").contains(pipeline.toLowerCase(Locale.ROOT))) {
             report.error("BAD_PARAM", "source-pipeline must be migration or permanent, got: " + pipeline, "--source-pipeline");
@@ -232,7 +195,6 @@ public class QaPipelineCountsJob extends AbstractJob<QaPipelineCountsJob.Output>
         List<String> genomicIds = studies.stream().filter(ManagedInputRow::isGenomic).map(ManagedInputRow::studyId).toList();
         String runCountsUri = Strings.trimToNull(ctx.get("run-counts", ""));
         SummaryCache cache = new SummaryCache(io, mapper, ctx.require("data-root").trim());
-        boolean cacheSummaries = ctx.getBoolean("cache-summaries", true);
         int cacheConcurrency = DbgapParams.intValue(ctx, "cache-concurrency", DEFAULT_CACHE_CONCURRENCY);
 
         // The DB, the run's counts and the cached summaries are independent: read them all at once.
@@ -284,9 +246,8 @@ public class QaPipelineCountsJob extends AbstractJob<QaPipelineCountsJob.Output>
                 dbParticipants.size(), runCounts.counts().size(), cached.values().stream().filter(SummaryCache.Entry::found).count(),
                 cached.size());
 
-        boolean fetchMissing = ctx.getBoolean("fetch-missing-summaries", false);
-        List<DbgapBatchLookup.Request> missing = new ArrayList<>();
         Map<String, String> cacheErrors = new LinkedHashMap<>();
+        Map<String, String> manualIntervention = new LinkedHashMap<>();
         for (ManagedInputRow s : studies) {
             SummaryCache.Entry entry = cached.get(s.studyId());
             if (entry == null || entry.found()) {
@@ -296,16 +257,12 @@ public class QaPipelineCountsJob extends AbstractJob<QaPipelineCountsJob.Output>
                 cacheErrors.put(s.studyId(), entry.uri() + ": " + entry.error());
                 log.warn("Summary file {} is unusable ({})", entry.uri(), entry.error());
             }
-            missing.add(new DbgapBatchLookup.Request(s.studyId(), ConsentCountComparison.normalizeVersion(s.version())));
+            manualIntervention.put(s.studyId(), stageInstruction(cache, s.studyId(),
+                    ConsentCountComparison.normalizeVersion(s.version())));
         }
-        Map<String, String> uploaded = new ConcurrentHashMap<>();
-        Map<String, String> uploadFailures = new ConcurrentHashMap<>();
-        Map<String, DbgapLookup> lookups = Map.of();
-        if (fetchMissing && !missing.isEmpty()) {
-            lookups = fetchMissingSummaries(ctx, missing, cache, cacheSummaries, uploaded, uploadFailures);
-        } else if (!missing.isEmpty()) {
-            log.warn("{} study/studies have no usable summary file, and --fetch-missing-summaries is off: "
-                    + "they fail QA (SUMMARY_MISSING)", missing.size());
+        if (!manualIntervention.isEmpty()) {
+            log.warn("MANUAL INTERVENTION: {} study/studies have no usable dbGaP summary file and fail QA "
+                    + "(SUMMARY_MISSING): {}", manualIntervention.size(), String.join(", ", manualIntervention.keySet()));
         }
 
         List<StudyResult> results = new ArrayList<>();
@@ -323,30 +280,13 @@ public class QaPipelineCountsJob extends AbstractJob<QaPipelineCountsJob.Output>
             });
             StudyInput in = new StudyInput(sid, s.abv(), ConsentCountComparison.normalizeVersion(s.version()),
                     s.version(), counts, dbAbbreviations.getOrDefault(sid, Map.of()), runCounts.loadSources().get(sid));
-            results.add(PipelineCountComparison.compare(in, outcome(cached.get(sid), lookups.get(sid), fetchMissing)));
+            results.add(PipelineCountComparison.compare(in, outcome(cached.get(sid), manualIntervention.get(sid))));
         }
 
         String pipeline = Strings.trimToNull(ctx.get("source-pipeline", ""));
         Output output = new Output(results, pipeline == null ? null : pipeline.toLowerCase(Locale.ROOT), runCountsUri,
-                runCounts.counts().size(), fetchMissing, lookups, Map.copyOf(uploaded), Map.copyOf(uploadFailures), cacheErrors);
+                runCounts.counts().size(), manualIntervention, cacheErrors);
         PipelineCountsReport.write(ctx.reportsDir(), ctx.runId(), output);
-
-        List<String> unverified = output.unverifiedStudies();
-        long withVersion = results.stream().filter(r -> r.input().version() != null).count();
-        // Only when dbGaP was asked: with fetching off, each study without a file has failed already.
-        if (fetchMissing && withVersion > 0 && output.studiesWithSummary() == 0) {
-            ValidationReport partial = new ValidationReport("output");
-            addIssues(output, partial);
-            throw new InfrastructureException("No study has a dbGaP summary: none of the " + withVersion
-                    + " is cached under " + ctx.require("data-root").trim() + ", and dbGaP gave no usable answer "
-                    + "for any after retries. Their rows in " + PipelineCountsReport.COUNTS_FILE + " are UNVERIFIED. "
-                    + "Retryable.")
-                    .withPartialResult(metrics(output), partial);
-        }
-        if (!unverified.isEmpty()) {
-            log.warn("{} of {} study/studies have no summary (UNVERIFIED): {}", unverified.size(), results.size(),
-                    String.join(", ", unverified));
-        }
         return output;
     }
 
@@ -418,72 +358,25 @@ public class QaPipelineCountsJob extends AbstractJob<QaPipelineCountsJob.Output>
 
     /* ---- Summaries ---- */
 
-    /**
-     * The fallback for studies with no usable summary file ({@code --fetch-missing-summaries}): asks
-     * dbGaP's SSTR API for each, and caches each answer as it arrives when {@code cacheSummaries}.
-     */
-    private Map<String, DbgapLookup> fetchMissingSummaries(JobContext ctx, List<DbgapBatchLookup.Request> missing,
-                                                           SummaryCache cache, boolean cacheSummaries,
-                                                           Map<String, String> uploaded,
-                                                           Map<String, String> uploadFailures) {
-        log.info("Fetching {} missing summary/summaries from dbGaP", missing.size());
-        DbgapStudyClient.Config config = DbgapParams.clientConfig(ctx);
-        return DbgapBatchLookup.lookUp(missing, sourceFactory.apply(config), config.baseUrl(),
-                DbgapParams.concurrency(ctx, DEFAULT_CONCURRENCY), DbgapParams.giveUpAfter(ctx),
-                DbgapParams.unreachablePause(ctx), DbgapParams.deadline(ctx, DEFAULT_DEADLINE_SECONDS),
-                (request, lookup) -> {
-                    if (cacheSummaries) {
-                        cacheAnswer(cache, request, lookup, uploaded, uploadFailures);
-                    }
-                });
+    /** What to stage by hand for a study with no usable summary file, and where. */
+    private static String stageInstruction(SummaryCache cache, String studyId, String version) {
+        return "stage the dbGaP study summary of " + studyId + "." + version + " at "
+                + cache.stagedUri(studyId, version) + " (or as " + studyId + "*study_summary.json beside it), "
+                + "then re-run QA";
     }
 
-    /** Caches a summary dbGaP answered with, unless it describes another study version than requested. */
-    private void cacheAnswer(SummaryCache cache, DbgapBatchLookup.Request request, DbgapLookup lookup,
-                             Map<String, String> uploaded, Map<String, String> uploadFailures) {
-        if (lookup.outcome() != DbgapLookup.Outcome.FOUND || lookup.study() == null) {
-            return;
-        }
-        DbgapStudySummary s = lookup.summary();
-        if (!QaSupport.describes(s, request.studyId(), request.version())) {
-            log.warn("dbGaP {}.{}: the answer is for {}; not cached", request.studyId(), request.version(),
-                    QaSupport.named(s));
-            return;
-        }
-        String uri = cache.uri(request.studyId(), request.version());
-        try {
-            cache.write(request.studyId(), request.version(), lookup.study());
-            uploaded.put(request.studyId(), uri);
-            log.info("Cached the dbGaP summary of {}.{} at {}", request.studyId(), request.version(), uri);
-        } catch (IOException | RuntimeException e) {
-            uploadFailures.put(request.studyId(), uri + ": " + e.getMessage());
-            log.warn("Could not cache the dbGaP summary of {}.{} at {}: {}", request.studyId(), request.version(),
-                    uri, e.toString());
-        }
-    }
-
-    /** The study's summary: the cached one, else dbGaP's answer, else why there is none. */
-    private static SummaryOutcome outcome(SummaryCache.Entry cached, DbgapLookup lookup, boolean fetchMissing) {
-        if (cached != null && cached.found()) {
-            return SummaryOutcome.of(DbgapStudySummary.fromDocument(cached.document()), SummarySource.CACHE);
-        }
-        if (cached != null && !fetchMissing) {
-            return SummaryOutcome.none(Status.SUMMARY_MISSING, (cached.error() == null
-                    ? "no summary file at " + cached.uri() : "summary file " + cached.uri() + " is unusable ("
-                    + cached.error() + ")") + ", and fetching missing summaries from dbGaP is off");
-        }
-        if (lookup == null) {
+    /** The study's summary: the cached one, else why there is none. */
+    private static SummaryOutcome outcome(SummaryCache.Entry cached, String stageInstruction) {
+        if (cached == null) {
             // No usable version: compare() reports NO_VERSION.
             return SummaryOutcome.none(null, null);
         }
-        return switch (lookup.outcome()) {
-            case FOUND -> SummaryOutcome.of(lookup.summary(), SummarySource.API);
-            case NOT_FOUND -> SummaryOutcome.none(Status.VERSION_NOT_FOUND, "dbGaP has no such study version: "
-                    + lookup.message());
-            case FAILED -> SummaryOutcome.none(Status.UNVERIFIED, "no cached summary"
-                    + (cached != null && cached.error() != null ? " (" + cached.error() + ")" : "")
-                    + ", and dbGaP gave no usable answer: " + lookup.message());
-        };
+        if (cached.found()) {
+            return SummaryOutcome.of(DbgapStudySummary.fromDocument(cached.document()), SummarySource.CACHE);
+        }
+        return SummaryOutcome.none(Status.SUMMARY_MISSING, "MANUAL INTERVENTION NEEDED: " + (cached.error() == null
+                ? "no summary file" : "summary file " + cached.uri() + " is unusable (" + cached.error() + ")")
+                + "; " + stageInstruction);
     }
 
     private static <T> T join(CompletableFuture<T> future) {
@@ -508,8 +401,11 @@ public class QaPipelineCountsJob extends AbstractJob<QaPipelineCountsJob.Output>
             StudyInput in = r.input();
             String label = in.studyId() + (in.version() == null ? "" : "." + in.version());
             if (r.studyStatus() != null) {
-                String code = r.studyStatus() == Status.UNVERIFIED ? "DBGAP_UNAVAILABLE" : r.studyStatus().name();
-                report.add(ValidationIssue.warning(code, label + ": " + r.studyNote(), context(in, null, null)));
+                Map<String, Object> context = context(in, null, null);
+                if (r.studyStatus() == Status.SUMMARY_MISSING) {
+                    context.put("manualIntervention", true);
+                }
+                report.add(ValidationIssue.warning(r.studyStatus().name(), label + ": " + r.studyNote(), context));
                 continue;
             }
             Map<Status, List<Row>> byStatus = new EnumMap<>(Status.class);
@@ -573,15 +469,8 @@ public class QaPipelineCountsJob extends AbstractJob<QaPipelineCountsJob.Output>
                 }
             }
         }
-        int attempts = 0;
-        int retries = 0;
-        for (DbgapLookup l : output.lookups().values()) {
-            attempts += l.attempts();
-            retries += Math.max(0, l.attempts() - 1);
-        }
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("pipeline", output.pipeline());
-        m.put("fetchMissingSummaries", output.fetchMissingSummaries());
         m.put("studiesChecked", output.results().size());
         m.put("studiesInRun", output.results().stream().filter(r -> r.input().inRun()).count());
         m.put("studiesVerified", output.results().stream().filter(StudyResult::verified).count());
@@ -592,16 +481,10 @@ public class QaPipelineCountsJob extends AbstractJob<QaPipelineCountsJob.Output>
         m.put("discrepanciesByType", byType);
         m.put("discrepanciesByMeasure", byMeasure);
         m.put("studiesWithDiscrepancies", withDiscrepancies);
-        m.put("unverifiedStudies", output.unverifiedStudies());
-        m.put("summariesMissing", output.results().stream().filter(r -> r.studyStatus() == Status.SUMMARY_MISSING).count());
+        m.put("summariesMissing", (long) output.manualIntervention().size());
         m.put("summariesFromCache", output.results().stream().filter(r -> r.summarySource() == SummarySource.CACHE).count());
-        m.put("summariesFromApi", output.results().stream().filter(r -> r.summarySource() == SummarySource.API).count());
-        m.put("summariesCached", output.uploaded().size());
-        m.put("summaryCacheFailures", output.uploadFailures());
         m.put("unusableCachedSummaries", output.cacheErrors());
-        m.put("apiLookups", output.lookups().size());
-        m.put("apiAttempts", attempts);
-        m.put("apiRetries", retries);
+        m.put("manualIntervention", output.manualIntervention());
         m.put("runCounts", output.runCountsUri());
         m.put("runCountSources", List.copyOf(runSources));
         m.put("reportFiles", List.of(PipelineCountsReport.COUNTS_FILE, PipelineCountsReport.DISCREPANCIES_FILE,
@@ -616,25 +499,10 @@ public class QaPipelineCountsJob extends AbstractJob<QaPipelineCountsJob.Output>
      * @param pipeline           "migration", "permanent", or null
      * @param runCountsUri       the --run-counts given, or null
      * @param studiesInRunCounts studies the run counts list
-     * @param fetchMissingSummaries whether studies with no usable summary file were asked of dbGaP
-     * @param lookups            dbGaP's answer per study asked (none when fetchMissingSummaries is off)
-     * @param uploaded           study id to the URI its fetched summary was cached at
-     * @param uploadFailures     study id to why its fetched summary could not be cached
-     * @param cacheErrors        study id to why its cached summary could not be used
+     * @param manualIntervention study id to what to stage by hand: its summary file is missing or unusable
+     * @param cacheErrors        study id to why its summary file could not be used
      */
     public record Output(List<StudyResult> results, String pipeline, String runCountsUri, int studiesInRunCounts,
-                         boolean fetchMissingSummaries, Map<String, DbgapLookup> lookups, Map<String, String> uploaded,
-                         Map<String, String> uploadFailures, Map<String, String> cacheErrors) {
-
-        List<String> unverifiedStudies() {
-            return results.stream().filter(r -> r.studyStatus() == Status.UNVERIFIED)
-                    .map(r -> r.input().studyId()).toList();
-        }
-
-        /** Studies whose summary was found (cached or fetched), or that dbGaP said do not exist. */
-        long studiesWithSummary() {
-            return results.stream().filter(r -> r.summarySource() != SummarySource.NONE
-                    || r.studyStatus() == Status.VERSION_NOT_FOUND).count();
-        }
+                         Map<String, String> manualIntervention, Map<String, String> cacheErrors) {
     }
 }

@@ -800,17 +800,16 @@ the report's `participants_written`, which count consented participants only. A 
 repeats its job's wrong count is `SAME_AS_JOB`, not a second finding. See
 [JENKINS.md](JENKINS.md#qa-pipeline-counts-end-of-both-pipelines).
 
-Summaries are read from `{DATA_ROOT}/{study_id}/qa/{study_id}_{version}_summary.json` (where QA
-caches those it fetches), else the same name or a `{study_id}*study_summary.json` for the study's
-version under `{study_id}/rawData/` (where they are staged). With `QA_FETCH_MISSING_SUMMARIES`
-(unchecked by default) the rest are fetched from the dbGaP SSTR API, gently (one at a time, paced
-and retried, none started after 6 hours), and cached under `qa/` at once; unchecked, each is
-`SUMMARY_MISSING`. Seed the cache once with a run (or a standalone `qa-pipeline-counts`) with it
-checked, so `SUMMARY_MISSING` then marks only new studies.
+Summaries are staged by hand as `{DATA_ROOT}/{study_id}/rawData/{study_id}_{version}_summary.json`
+or a `{study_id}*study_summary.json` for the study's version there (summaries earlier runs cached
+under `{study_id}/qa/` are read too). dbGaP's API is never asked: a study with no usable summary
+file is `SUMMARY_MISSING` and flagged for **manual intervention** (the console, the report's
+`manualIntervention` metric and `qa-pipeline-report.md` name the file to stage). Stage it, then
+re-run `qa-pipeline-counts` on its own.
 
 Any discrepancy, or a study without a summary, makes the build **UNSTABLE**; so does QA failing to
 run (never FAILED: the ETL itself succeeded). The counts go in the build description, e.g.
-`QA: 3 finding(s) (2 in this run), 41 unverified, 5 without a summary`, so a real mismatch stands
+`QA: 3 finding(s) (2 in this run), 5 need manual intervention (no summary file)`, so a real mismatch stands
 out from routine warnings. The readable `qa-pipeline-report.md` and its CSVs are
 in `downstream-artifacts/qa-pipeline-counts/` and under
 `s3://<DATA_ROOT bucket>/etl-runner/reports/permanent-pipeline/<build-tag>/qa-pipeline-counts/`.

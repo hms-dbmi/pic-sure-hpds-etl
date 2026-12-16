@@ -24,8 +24,8 @@ MERGE_TIMEOUT_MAX_SECONDS     = 28800
 GENERATOR_TIMEOUT_MIN_SECONDS = 7200    // all-concepts-data-generator's own default
 GENERATOR_TIMEOUT_MAX_SECONDS = 12600   // all-concepts-data-generator: 4 h Jenkins timeout
 STUDY_CONCURRENCY_MAX         = 50
-// QA pipeline counts: two runner attempts of up to 7 h each (RETRY_ON_INFRA), plus provisioning.
-QA_TIMEOUT_HOURS              = 15
+// QA pipeline counts: two runner attempts of up to 1 h each (RETRY_ON_INFRA), plus provisioning.
+QA_TIMEOUT_HOURS              = 3
 // The end-of-run participant DB backup: the backup job's own 3 h timeout, plus provisioning.
 BACKUP_TIMEOUT_HOURS          = 4
 
@@ -763,9 +763,9 @@ def writePipelineReport() {
 // failures (CONTINUE_ON_STUDY_FAILURE), run from post { always } after the backup, since declarative
 // skips every stage after a failed one. Every study marked ready in MANAGED_INPUTS -- excluded ones
 // and those this run did not process included, as a regression check -- compared with its dbGaP
-// summary (cached under DATA_ROOT; one missing there is fetched and cached when
-// QA_FETCH_MISSING_SUMMARIES, else the study fails QA), against the participant DB and this run's
-// per-consent counts (qaRunCounts). Read-only but for the cached summaries. writeReport writes the
+// summary (staged by hand under DATA_ROOT; dbGaP's API is not asked, so a study with no summary file
+// fails QA and is flagged for manual intervention), against the participant DB and this run's
+// per-consent counts (qaRunCounts). Read-only. writeReport writes the
 // pipeline's final report (writePipelineReport, or the migration's writeMigrationReport), which QA
 // reads for this run's counts; post writes it again with the final result. Findings, and QA not
 // finishing within QA_TIMEOUT_HOURS, make the build UNSTABLE, never FAILED; an abort is rethrown.
@@ -817,26 +817,9 @@ def runQaPipelineCounts(String job, String pipeline, Closure writeReport) {
         string(name: 'PIPELINE', value: pipeline),
         string(name: 'STUDY_FILTER', value: ''),
         string(name: 'CACHE_CONCURRENCY', value: '8'),
-        // Off unless the run asks: a study with no summary file then fails QA instead of asking dbGaP.
-        booleanParam(name: 'FETCH_MISSING_SUMMARIES', value: params.QA_FETCH_MISSING_SUMMARIES == true),
-        booleanParam(name: 'CACHE_SUMMARIES', value: true),
-        // One dbGaP request at a time, 2 s apart (widening while dbGaP is overloaded), 3 attempts
-        // each (60 s then 120 s apart), none started after 6 hours: an outage is waited out that
-        // long, then the studies still without a summary are UNVERIFIED and a later run fetches them.
-        // The runner gets 7 h (the deadline, the in-flight study's retries, and the DB and cache reads).
-        string(name: 'CONCURRENCY', value: '1'),
-        string(name: 'DBGAP_REQUEST_SPACING_SECONDS', value: '2'),
-        string(name: 'DBGAP_BASE_URL', value: 'https://www.ncbi.nlm.nih.gov/gap/sstr/api/v1/study'),
-        string(name: 'DBGAP_MAX_ATTEMPTS', value: '3'),
-        string(name: 'DBGAP_INITIAL_BACKOFF_SECONDS', value: '60'),
-        string(name: 'DBGAP_MAX_BACKOFF_SECONDS', value: '120'),
-        string(name: 'DBGAP_TIMEOUT_SECONDS', value: '60'),
-        string(name: 'DBGAP_GIVE_UP_AFTER', value: '20'),
-        string(name: 'DBGAP_UNREACHABLE_PAUSE_SECONDS', value: '120'),
-        string(name: 'DBGAP_DEADLINE_SECONDS', value: '21600'),
         string(name: 'RUN_ID', value: "${runTag()}-qa-pipeline-counts"),
         string(name: 'INSTANCE_TYPE', value: 't3.medium'),
-        string(name: 'JOB_TIMEOUT_SECONDS', value: '25200'),
+        string(name: 'JOB_TIMEOUT_SECONDS', value: '3600'),
         string(name: 'PREBUILT_IMAGE_TAR', value: ownRunnerImage()),
         booleanParam(name: 'SKIP_TESTS', value: true),
         booleanParam(name: 'RETRY_ON_INFRA', value: true),
@@ -852,21 +835,22 @@ def runQaPipelineCounts(String job, String pipeline, Closure writeReport) {
     }
     describeQa(job, downstream)
     if (downstream.result == 'UNSTABLE') {
-        unstable("${job} #${downstream.number}: consent counts disagree with dbGaP, or some studies have no summary " +
-                 'yet; downstream-artifacts/qa-pipeline-counts/**/qa-pipeline-report.md lists each')
+        unstable("${job} #${downstream.number}: consent counts disagree with dbGaP, or some studies need MANUAL " +
+                 'INTERVENTION (no summary file: stage one, then re-run QA); ' +
+                 'downstream-artifacts/qa-pipeline-counts/**/qa-pipeline-report.md lists each')
     } else if (downstream.result != 'SUCCESS') {
         unstable("${job} #${downstream.number} ended ${downstream.result}${failureDetail(downstream)}: the consent " +
-                 "counts were not checked against dbGaP. Run ${job} on its own (a dbGaP outage, exit 4, is retryable).")
+                 "counts were not checked against dbGaP. Run ${job} on its own (a DB or S3 outage, exit 4, is retryable).")
     }
 }
 
-// Adds QA's counts to the build description, e.g. "QA: 3 finding(s) (2 in this run), 41 unverified,
-// 5 without a summary", so a real mismatch stands out from a run's other warnings.
+// Adds QA's counts to the build description, e.g. "QA: 3 finding(s) (2 in this run), 5 need manual
+// intervention (no summary file)", so a real mismatch stands out from a run's other warnings.
 def describeQa(String job, downstream) {
     def counts = sh(returnStdout: true, script: '''
         f=$(find downstream-artifacts/qa-pipeline-counts -name 'qa-pipeline-counts-*.json' 2>/dev/null | head -1)
         [ -n "$f" ] || exit 0
-        jq -r '.metrics | "\\(.discrepancies // 0) finding(s) (\\(.discrepanciesInRun // 0) in this run), \\((.unverifiedStudies // []) | length) unverified, \\(.summariesMissing // 0) without a summary"' "$f" 2>/dev/null || true
+        jq -r '.metrics | "\\(.discrepancies // 0) finding(s) (\\(.discrepanciesInRun // 0) in this run), \\(.summariesMissing // 0) need manual intervention (no summary file)"' "$f" 2>/dev/null || true
     ''').trim()
     def qa = "QA: ${counts ?: "${job} #${downstream.number} ended ${downstream.result}, no report"}"
     currentBuild.description = currentBuild.description ? "${currentBuild.description}; ${qa}" : qa

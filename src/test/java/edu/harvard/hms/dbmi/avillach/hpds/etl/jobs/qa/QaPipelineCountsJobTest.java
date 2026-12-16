@@ -29,8 +29,6 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -43,7 +41,7 @@ import static org.mockito.Mockito.when;
 
 /**
  * {@link QaPipelineCountsJob} end to end through {@link JobExecutor}: the managed inputs and the DB
- * mocked, the summary cache a local folder, and dbGaP replaced by canned answers.
+ * mocked, and the summary files a local folder.
  */
 class QaPipelineCountsJobTest {
 
@@ -57,10 +55,6 @@ class QaPipelineCountsJobTest {
     private Path reportsDir;
     private Path dataRoot;
     private final ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule());
-
-    /** dbGaP's canned answers, by "phs.vN"; anything else FAILED (an outage). */
-    private final Map<String, DbgapLookup> answers = new ConcurrentHashMap<>();
-    private final List<String> asked = new CopyOnWriteArrayList<>();
 
     @BeforeEach
     void setUp() throws IOException {
@@ -79,10 +73,7 @@ class QaPipelineCountsJobTest {
 
     private QaPipelineCountsJob job() {
         return new QaPipelineCountsJob(managedInputs, consents, samples, new IoResolver(null), new DelimitedReader(),
-                mapper, config -> (sid, v) -> {
-                    asked.add(sid + "." + v);
-                    return answers.getOrDefault(sid + "." + v, DbgapLookup.failed("HTTP 502", 3));
-                });
+                mapper);
     }
 
     /** A genomic (P/G) study, so its samples are compared too. */
@@ -131,7 +122,7 @@ class QaPipelineCountsJobTest {
                 + ",\"participant_set\":1},\"name\":\"A study\",\"consent_groups\":[" + g + "]}");
     }
 
-    /** Where QA caches the summaries it fetches. */
+    /** Where earlier runs cached the summaries they fetched. */
     private Path cacheFile(String studyId, String version) {
         return dataRoot.resolve(studyId).resolve("qa").resolve(studyId + "_" + version + "_summary.json");
     }
@@ -146,10 +137,6 @@ class QaPipelineCountsJobTest {
         Files.writeString(cacheFile(studyId, version), mapper.writeValueAsString(study));
     }
 
-    private void answer(String studyId, String version, JsonNode study) {
-        answers.put(studyId + "." + version, DbgapLookup.found(DbgapStudySummary.from(study), study, 1));
-    }
-
     private Path runCounts(String... lines) throws IOException {
         Path p = tempDir.resolve("run_counts.csv");
         Files.writeString(p, "study_id,consent_code,source,participants\n" + String.join("\n", lines) + "\n");
@@ -160,13 +147,6 @@ class QaPipelineCountsJobTest {
         Map<String, String> params = new HashMap<>(Map.of("data-root", dataRoot.toString(), "source-pipeline", "permanent"));
         params.putAll(extra);
         return executor.run(job(), params, "t");
-    }
-
-    /** A run with the dbGaP fallback on: summaries with no usable file are fetched. */
-    private JobResult fetching(Map<String, String> extra) {
-        Map<String, String> params = new HashMap<>(extra);
-        params.put("fetch-missing-summaries", "true");
-        return run(params);
     }
 
     private List<String> file(String name) throws IOException {
@@ -182,7 +162,7 @@ class QaPipelineCountsJobTest {
     /* ---- Summaries ---- */
 
     @Test
-    void a_cached_summary_is_used_without_asking_dbgap() throws IOException {
+    void a_cached_summary_is_used() throws IOException {
         managedInputs(study("ONE", "phs000001", "v1", true));
         cached("phs000001", "v1", studyJson("phs000001", 1, 1, 10, 8));
         dbParticipants("phs000001", "1", 10);
@@ -191,10 +171,9 @@ class QaPipelineCountsJobTest {
         JobResult result = run(Map.of());
 
         assertThat(result.getExitCode()).isEqualTo(ExitCode.SUCCESS);
-        assertThat(asked).isEmpty();
         assertThat(result.getMetrics())
                 .containsEntry("summariesFromCache", 1L)
-                .containsEntry("summariesFromApi", 0L)
+                .containsEntry("manualIntervention", Map.of())
                 .containsEntry("countsCompared", 2L)
                 .containsEntry("countsMatching", 2L)
                 .containsEntry("discrepancies", 0L);
@@ -217,7 +196,6 @@ class QaPipelineCountsJobTest {
 
         JobResult result = run(Map.of());
 
-        assertThat(asked).isEmpty();
         assertThat(result.getExitCode()).isEqualTo(ExitCode.SUCCESS);
         assertThat(file(PipelineCountsReport.COUNTS_FILE)).contains(
                 "phs000000,v1,false,1,DS-XYZ-MDS-RD,db:participants,subject_count,1234,1234,MATCH,",
@@ -240,7 +218,6 @@ class QaPipelineCountsJobTest {
         JobResult result = run(Map.of());
 
         assertThat(result.getExitCode()).isEqualTo(ExitCode.SUCCESS);
-        assertThat(asked).isEmpty();
         assertThat(result.getMetrics()).containsEntry("summariesFromCache", 1L).containsEntry("countsMatching", 2L);
     }
 
@@ -267,29 +244,9 @@ class QaPipelineCountsJobTest {
 
         JobResult result = run(Map.of());
 
-        assertThat(asked).isEmpty();
         assertThat(String.join("\n", file(PipelineCountsReport.STUDIES_FILE)))
                 .contains("SUMMARY_MISSING")
                 .contains("phs000001_study_summary.json is unusable (describes phs000001.v1");
-    }
-
-    @Test
-    void a_summary_not_cached_is_fetched_once_and_cached_as_its_study_object() throws IOException {
-        managedInputs(study("ONE", "phs000001", "v1", true));
-        JsonNode study = studyJson("phs000001", 1, 1, 10, 8);
-        answer("phs000001", "v1", study);
-        dbParticipants("phs000001", "1", 10);
-        dbSamples("phs000001", "1", 8);
-
-        JobResult result = fetching(Map.of());
-
-        assertThat(result.getExitCode()).isEqualTo(ExitCode.SUCCESS);
-        assertThat(asked).containsExactly("phs000001.v1");
-        assertThat(mapper.readTree(cacheFile("phs000001", "v1").toFile())).isEqualTo(study);
-        assertThat(stagedFile("phs000001", "v1")).doesNotExist();
-        assertThat(result.getMetrics())
-                .containsEntry("summariesFromApi", 1L)
-                .containsEntry("summariesCached", 1);
     }
 
     @Test
@@ -305,60 +262,6 @@ class QaPipelineCountsJobTest {
         assertThat(codes(result)).contains("WARNING:SUMMARY_MISSING");
         assertThat(String.valueOf(result.getMetrics().get("unusableCachedSummaries"))).contains("names no study version");
         assertThat(result.getMetrics()).containsEntry("summariesMissing", 1L);
-    }
-
-    @Test
-    void cache_summaries_false_fetches_without_writing() throws IOException {
-        managedInputs(study("ONE", "phs000001", "v1", true));
-        answer("phs000001", "v1", studyJson("phs000001", 1, 1, 10, 8));
-        dbParticipants("phs000001", "1", 10);
-        dbSamples("phs000001", "1", 8);
-
-        fetching(Map.of("cache-summaries", "false"));
-
-        assertThat(cacheFile("phs000001", "v1")).doesNotExist();
-    }
-
-    @Test
-    void an_unusable_cached_summary_is_fetched_again_and_replaced() throws IOException {
-        managedInputs(study("ONE", "phs000001", "v1", true));
-        Files.createDirectories(cacheFile("phs000001", "v1").getParent());
-        Files.writeString(cacheFile("phs000001", "v1"), "<html>502 Bad Gateway</html>");
-        JsonNode study = studyJson("phs000001", 1, 1, 10, 8);
-        answer("phs000001", "v1", study);
-        dbParticipants("phs000001", "1", 10);
-        dbSamples("phs000001", "1", 8);
-
-        JobResult result = fetching(Map.of());
-
-        assertThat(asked).containsExactly("phs000001.v1");
-        assertThat(mapper.readTree(cacheFile("phs000001", "v1").toFile())).isEqualTo(study);
-        assertThat(result.getExitCode()).isEqualTo(ExitCode.SUCCESS);
-        assertThat(String.valueOf(result.getMetrics().get("unusableCachedSummaries"))).startsWith("{phs000001=");
-    }
-
-    @Test
-    void an_answer_for_another_version_is_neither_cached_nor_compared() throws IOException {
-        managedInputs(study("ONE", "phs000001", "v2", true));
-        answer("phs000001", "v2", studyJson("phs000001", 1, 1, 10, 8));
-        dbParticipants("phs000001", "1", 10);
-
-        JobResult result = fetching(Map.of());
-
-        assertThat(cacheFile("phs000001", "v2")).doesNotExist();
-        assertThat(result.getExitCode()).isEqualTo(ExitCode.SUCCESS_WITH_WARNINGS);
-        assertThat(codes(result)).contains("WARNING:VERSION_MISMATCH");
-    }
-
-    @Test
-    void a_study_without_a_version_is_not_looked_up() {
-        managedInputs(study("ONE", "phs000001", "", true), study("TWO", "phs000002", "v1", true));
-        answers.put("phs000002.v1", DbgapLookup.notFound("Invalid or non-existent study", 1));
-
-        JobResult result = fetching(Map.of());
-
-        assertThat(asked).containsExactly("phs000002.v1");
-        assertThat(codes(result)).contains("WARNING:NO_VERSION", "WARNING:VERSION_NOT_FOUND");
     }
 
     /* ---- Comparisons ---- */
@@ -517,79 +420,54 @@ class QaPipelineCountsJobTest {
         assertThat(result.getErrorMessage()).contains("is missing column(s) [study_id, consent_code, source, participants]");
     }
 
-    /* ---- dbGaP unavailable ---- */
+    /* ---- No summary file: manual intervention ---- */
 
     @Test
-    void a_study_with_no_summary_is_unverified_while_the_rest_are_compared() throws IOException {
+    void a_study_with_no_summary_file_is_flagged_for_manual_intervention_while_the_rest_are_compared() throws IOException {
         managedInputs(study("ONE", "phs000001", "v1", true), study("TWO", "phs000002", "v1", true));
         cached("phs000001", "v1", studyJson("phs000001", 1, 1, 10, 0));
-        dbParticipants("phs000001", "1", 10, "phs000002", "1", 5);
-
-        JobResult result = fetching(Map.of());
-
-        assertThat(result.getExitCode()).isEqualTo(ExitCode.SUCCESS_WITH_WARNINGS);
-        assertThat(codes(result)).containsExactly("WARNING:DBGAP_UNAVAILABLE");
-        assertThat(result.getMetrics()).containsEntry("unverifiedStudies", List.of("phs000002"));
-        assertThat(String.join("\n", file(PipelineCountsReport.MARKDOWN_FILE)))
-                .contains("## Not checked (no summary)");
-    }
-
-    @Test
-    void no_summary_for_any_study_is_an_infrastructure_error_with_the_files_still_written() throws IOException {
-        managedInputs(study("ONE", "phs000001", "v1", true));
-        dbParticipants("phs000001", "1", 10);
-
-        JobResult result = fetching(Map.of());
-
-        assertThat(result.getExitCode()).isEqualTo(ExitCode.INFRASTRUCTURE_ERROR);
-        assertThat(result.getMetrics()).containsEntry("unverifiedStudies", List.of("phs000001"));
-        assertThat(file(PipelineCountsReport.COUNTS_FILE)).hasSize(2);
-    }
-
-    /* ---- Fetching missing summaries off (the default) ---- */
-
-    @Test
-    void without_fetching_a_study_with_no_summary_file_fails_and_dbgap_is_not_asked() throws IOException {
-        managedInputs(study("ONE", "phs000001", "v1", true), study("TWO", "phs000002", "v1", true));
-        cached("phs000001", "v1", studyJson("phs000001", 1, 1, 10, 0));
-        answer("phs000002", "v1", studyJson("phs000002", 1, 1, 5, 0));
         dbParticipants("phs000001", "1", 10, "phs000002", "1", 5);
 
         JobResult result = run(Map.of());
 
-        assertThat(asked).isEmpty();
-        assertThat(cacheFile("phs000002", "v1")).doesNotExist();
         assertThat(result.getExitCode()).isEqualTo(ExitCode.SUCCESS_WITH_WARNINGS);
         assertThat(codes(result)).containsExactly("WARNING:SUMMARY_MISSING");
+        ValidationIssue issue = result.getOutputValidation().getIssues().get(0);
+        assertThat(issue.message()).contains("MANUAL INTERVENTION NEEDED: no summary file; stage the dbGaP study summary of phs000002.v1 at "
+                + stagedFile("phs000002", "v1"));
+        assertThat(issue.context()).containsEntry("manualIntervention", true);
         assertThat(result.getMetrics())
-                .containsEntry("fetchMissingSummaries", false)
                 .containsEntry("summariesFromCache", 1L)
-                .containsEntry("apiLookups", 0)
-                .containsEntry("discrepanciesByType", Map.of("SUMMARY_MISSING", 1L))
-                .containsEntry("unverifiedStudies", List.of());
+                .containsEntry("summariesMissing", 1L)
+                .containsEntry("countsMatching", 2L)
+                .containsEntry("discrepanciesByType", Map.of("SUMMARY_MISSING", 1L));
+        assertThat(String.valueOf(((Map<?, ?>) result.getMetrics().get("manualIntervention")).get("phs000002")))
+                .contains("stage the dbGaP study summary of phs000002.v1 at " + stagedFile("phs000002", "v1"));
+        assertThat(result.getMetrics()).doesNotContainKeys("fetchMissingSummaries", "summariesFromApi", "apiLookups");
         assertThat(file(PipelineCountsReport.STUDIES_FILE)).anyMatch(l -> l.startsWith("phs000002,TWO,v1,false,NONE,SUMMARY_MISSING,"));
+        assertThat(cacheFile("phs000002", "v1")).doesNotExist();
         assertThat(String.join("\n", file(PipelineCountsReport.MARKDOWN_FILE)))
-                .contains("SUMMARY_MISSING", "fetching missing summaries from dbGaP is off");
+                .contains("## Manual intervention needed (no summary file)", "1 need manual intervention");
     }
 
     @Test
-    void without_fetching_an_unusable_summary_file_fails_the_study() throws IOException {
+    void an_unusable_summary_file_is_flagged_for_manual_intervention() throws IOException {
         managedInputs(study("ONE", "phs000001", "v1", true));
         Files.createDirectories(cacheFile("phs000001", "v1").getParent());
         Files.writeString(cacheFile("phs000001", "v1"), "<html>502 Bad Gateway</html>");
         dbParticipants("phs000001", "1", 10);
 
-        JobResult result = run(Map.of("fetch-missing-summaries", "false"));
+        JobResult result = run(Map.of());
 
-        assertThat(asked).isEmpty();
         assertThat(result.getExitCode()).isEqualTo(ExitCode.SUCCESS_WITH_WARNINGS);
         assertThat(result.getOutputValidation().getIssues()).singleElement()
-                .satisfies(i -> assertThat(i.message()).contains("is unusable", "fetching missing summaries"));
+                .satisfies(i -> assertThat(i.message()).contains("MANUAL INTERVENTION NEEDED", "is unusable"));
+        assertThat(String.valueOf(result.getMetrics().get("unusableCachedSummaries"))).startsWith("{phs000001=");
     }
 
-    /** Not retryable when nothing was asked of dbGaP: each study has failed on its own. */
+    /** A study with no summary fails on its own: the run is not retried. */
     @Test
-    void without_fetching_no_summary_file_at_all_fails_every_study_not_the_run() throws IOException {
+    void no_summary_file_at_all_fails_every_study_not_the_run() throws IOException {
         managedInputs(study("ONE", "phs000001", "v1", true), study("TWO", "phs000002", "v1", true));
         dbParticipants("phs000001", "1", 10);
 
@@ -597,15 +475,17 @@ class QaPipelineCountsJobTest {
 
         assertThat(result.getExitCode()).isEqualTo(ExitCode.SUCCESS_WITH_WARNINGS);
         assertThat(codes(result)).containsExactly("WARNING:SUMMARY_MISSING", "WARNING:SUMMARY_MISSING");
+        assertThat(file(PipelineCountsReport.COUNTS_FILE)).hasSize(3);
     }
 
     @Test
-    void rejects_a_fetch_missing_summaries_that_is_not_a_boolean() {
-        managedInputs(study("ONE", "phs000001", "v1", true));
+    void a_study_without_a_version_is_no_version_not_manual_intervention() {
+        managedInputs(study("ONE", "phs000001", "", true));
 
-        JobResult result = run(Map.of("fetch-missing-summaries", "sometimes"));
+        JobResult result = run(Map.of());
 
-        assertThat(result.getExitCode()).isEqualTo(ExitCode.VALIDATION_FAILED);
+        assertThat(codes(result)).containsExactly("WARNING:NO_VERSION");
+        assertThat(result.getMetrics()).containsEntry("manualIntervention", Map.of());
     }
 
     /* ---- Inputs ---- */

@@ -74,8 +74,8 @@ etl:
 
     # PERMANENT QA, the last step of both pipelines: every ready study's counts per consent group
     # (participant DB, and the run's job and final reports) vs its dbGaP study summary, read from
-    # {DATA_ROOT}/{study}/rawData/{study}_{version}_summary.json or fetched (and cached there).
-    # Needs HTTPS egress to www.ncbi.nlm.nih.gov for summaries not yet cached.
+    # {DATA_ROOT}/{study}/rawData/{study}_{version}_summary.json, staged by hand. dbGaP's API is not
+    # asked: a study with no summary file is flagged for manual intervention (SUMMARY_MISSING).
     qa-pipeline-counts:
       enabled: ${ETL_JOB_QA_PIPELINE_COUNTS_ENABLED:true}
 

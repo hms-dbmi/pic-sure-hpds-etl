@@ -126,9 +126,7 @@ pipeline {
         string(name: 'DB_BACKUP_JOB', defaultValue: 'participant-db-backup',
                description: 'Jenkins job that runs etl-runners/participant-db/Jenkinsfile.backup (end of every run, before QA)')
         string(name: 'QA_PIPELINE_COUNTS_JOB', defaultValue: 'qa-pipeline-counts',
-               description: 'Jenkins job that runs etl-runners/qa-pipeline-counts/Jenkinsfile as the last stage: every ready study\'s counts per consent group vs its dbGaP summary. Its runner needs HTTPS egress to www.ncbi.nlm.nih.gov when QA_FETCH_MISSING_SUMMARIES is checked. Blank skips it.')
-        booleanParam(name: 'QA_FETCH_MISSING_SUMMARIES', defaultValue: true,
-               description: 'QA pipeline counts: fetch each summary missing under DATA_ROOT from dbGaP\'s API (and cache it under {study}/qa/). Unchecked, a study with no summary file fails QA (SUMMARY_MISSING) and dbGaP is not asked.')
+               description: 'Jenkins job that runs etl-runners/qa-pipeline-counts/Jenkinsfile as the last stage: every ready study\'s counts per consent group vs its dbGaP summary, staged under DATA_ROOT (dbGaP\'s API is not asked: a study with none is flagged for manual intervention). Blank skips it.')
         booleanParam(name: 'OVERWRITE_DB', defaultValue: false,
                description: 'Replace the participant database before this run with DB_RESTORE_FROM (blank = the latest clean backup), whether or not one is up. A running database is saved to participant_db_pre_overwrite.tar first.')
         string(name: 'DB_RESTORE_FROM', defaultValue: '',
@@ -546,7 +544,7 @@ pipeline {
             // Last stage: every ready study's counts per consent group -- the DB, and this run's
             // participants-migration, split and migration-report counts -- against its dbGaP summary.
             // Only reads the DB. Findings, and QA not finishing (QA_TIMEOUT_HOURS: two runner attempts
-            // of up to 7 h each, plus provisioning), make the build UNSTABLE, never FAILED.
+            // of up to 1 h each, plus provisioning), make the build UNSTABLE, never FAILED.
             when { expression { !params.PREFLIGHT_ONLY && params.QA_PIPELINE_COUNTS_JOB?.trim() } }
             steps {
                 script {

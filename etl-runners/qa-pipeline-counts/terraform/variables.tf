@@ -23,7 +23,7 @@ variable "ami_name_pattern" {
 variable "instance_type" {
   type        = string
   default     = "t3.medium"
-  description = "Instance type. The job holds only per-consent counts; most of its time is spent reading cached summaries or waiting on dbGaP."
+  description = "Instance type. The job holds only per-consent counts; most of its time is spent reading summary files."
 }
 
 variable "aws_account_id" {
@@ -40,7 +40,7 @@ variable "vpc_id" {
 variable "subnet_id" {
   type        = string
   default     = ""
-  description = "Subnet to launch the runner in. Must reach the participant DB, S3 and (HTTPS) www.ncbi.nlm.nih.gov. Blank = looked up from vpc_id."
+  description = "Subnet to launch the runner in. Must reach the participant DB and S3. Blank = looked up from vpc_id."
 }
 
 variable "iam_role_name" {
@@ -104,7 +104,7 @@ variable "managed_inputs_uri" {
 
 variable "data_root_uri" {
   type        = string
-  description = "--data-root: root of the per-study folders; summaries are cached at {root}/{study}/qa/{study}_{version}_summary.json (staged ones are read from {study}/rawData/ too). Required."
+  description = "--data-root: root of the per-study folders; summaries are read from {root}/{study}/rawData/{study}_{version}_summary.json (staged by hand) and {study}/qa/ (cached by earlier runs). Required."
 }
 
 variable "run_counts_uri" {
@@ -129,78 +129,6 @@ variable "cache_concurrency" {
   type        = string
   default     = ""
   description = "--cache-concurrency: cached summaries read at once (1-64). Blank: 8."
-}
-
-variable "fetch_missing_summaries" {
-  type        = string
-  default     = ""
-  description = "--fetch-missing-summaries: true asks dbGaP for each study with no summary file; false fails each such study's QA. Blank: false."
-}
-
-variable "cache_summaries" {
-  type        = string
-  default     = ""
-  description = "--cache-summaries: cache each summary fetched from dbGaP (true/false). Blank: true."
-}
-
-variable "concurrency" {
-  type        = string
-  default     = ""
-  description = "--concurrency: studies looked up in dbGaP at once (1-16). Blank: the job's default, 1."
-}
-
-variable "dbgap_base_url" {
-  type        = string
-  default     = ""
-  description = "--dbgap-base-url: dbGaP SSTR study endpoint. Blank: https://www.ncbi.nlm.nih.gov/gap/sstr/api/v1/study"
-}
-
-variable "dbgap_max_attempts" {
-  type        = string
-  default     = ""
-  description = "--dbgap-max-attempts: requests per study, retries included (1-20). Blank: 3."
-}
-
-variable "dbgap_initial_backoff_seconds" {
-  type        = string
-  default     = ""
-  description = "--dbgap-initial-backoff-seconds: first retry wait, doubling per retry (0-600). Blank: 60."
-}
-
-variable "dbgap_max_backoff_seconds" {
-  type        = string
-  default     = ""
-  description = "--dbgap-max-backoff-seconds: longest retry wait (1-3600). Blank: 120."
-}
-
-variable "dbgap_timeout_seconds" {
-  type        = string
-  default     = ""
-  description = "--dbgap-timeout-seconds: per-request timeout (1-600). Blank: 60."
-}
-
-variable "dbgap_give_up_after" {
-  type        = string
-  default     = ""
-  description = "--dbgap-give-up-after: stop asking dbGaP after this many studies in a row got no answer (1-1000). Blank: 20."
-}
-
-variable "dbgap_unreachable_pause_seconds" {
-  type        = string
-  default     = ""
-  description = "--dbgap-unreachable-pause-seconds: after a study fails because dbGaP could not be connected to, no new lookup starts for this long (0-3600). Blank: 120."
-}
-
-variable "dbgap_request_spacing_seconds" {
-  type        = string
-  default     = ""
-  description = "--dbgap-request-spacing-seconds: least gap between dbGaP requests, widened while dbGaP answers overloaded (0-600). Blank: 2."
-}
-
-variable "dbgap_deadline_seconds" {
-  type        = string
-  default     = ""
-  description = "--dbgap-deadline-seconds: no lookup starts after this many seconds (1-86400). Blank: 21600."
 }
 
 variable "java_opts" {
