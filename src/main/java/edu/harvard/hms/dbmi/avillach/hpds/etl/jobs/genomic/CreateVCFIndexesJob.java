@@ -10,6 +10,7 @@ import edu.harvard.hms.dbmi.avillach.hpds.etl.core.job.ParamSpec;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.core.validation.ValidationIssue;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.core.validation.ValidationReport;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.model.Consent;
+import edu.harvard.hms.dbmi.avillach.hpds.etl.model.ConsentGroups;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.model.Sample;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.repository.ConsentRepository;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.repository.SampleRepository;
@@ -171,13 +172,15 @@ public class CreateVCFIndexesJob extends AbstractJob<CreateVCFIndexesJob.Output>
 
             for (Map.Entry<String, List<Sample>> entry : samplesByConsent.entrySet()) {
                 String consentCode = entry.getKey();
-                String consentGroup = studyId + ".c" + consentCode;
+                String consentGroup = ConsentGroups.partition(studyId, consentCode);
+                // A public study's sample ids are its subject ids, not NWD ids: every one is indexed.
+                boolean isPublic = ConsentGroups.isPublic(consentCode);
 
                 // The same NWD id can be loaded under both sample sources (dbGaP and submitted):
                 // index it once per participant.
                 Set<String> seen = new HashSet<>();
                 List<Sample> nwdSamples = entry.getValue().stream()
-                        .filter(s -> s.sourceSampleId().startsWith("NWD"))
+                        .filter(s -> isPublic || s.sourceSampleId().startsWith("NWD"))
                         .filter(s -> seen.add(s.hpdsId() + "\t" + s.sourceSampleId()))
                         .toList();
                 if (nwdSamples.isEmpty()) {

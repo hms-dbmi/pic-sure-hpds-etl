@@ -43,6 +43,14 @@ public record ManagedInputRow(
         return false;
     }
 
+    /**
+     * Whether the study is public: its Study Type is {@code public}. A public study has no dbGaP
+     * consents; see {@link edu.harvard.hms.dbmi.avillach.hpds.etl.model.ConsentGroups}.
+     */
+    public boolean isPublic() {
+        return studyType != null && studyType.trim().equalsIgnoreCase("public");
+    }
+
     /** Convenience factory for tests that only care about abv, studyId, and isReady. */
     public static ManagedInputRow of(String abv, String studyId, boolean isReady) {
         return new ManagedInputRow(abv, studyId, "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", isReady, false);

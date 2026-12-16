@@ -256,6 +256,9 @@ pipeline {
                                     string(name: 'INPUT', value: s.input),
                                     // Blank when the managed inputs have no Data Type column.
                                     string(name: 'GENOMIC', value: s.genomic == null ? '' : "${s.genomic}"),
+                                    // A public study (Study Type public) indexes its single decoded CSV's
+                                    // first column instead of loading an SSTR; INPUT is that CSV.
+                                    booleanParam(name: 'PUBLIC', value: s.isPublic ?: false),
                                     string(name: 'BATCH_SIZE', value: params.BATCH_SIZE),
                                     string(name: 'RUN_ID', value: "${env.BUILD_TAG}-${s.studyId}"),
                                     string(name: 'PREBUILT_IMAGE_TAR', value: orch().ownRunnerImage()),

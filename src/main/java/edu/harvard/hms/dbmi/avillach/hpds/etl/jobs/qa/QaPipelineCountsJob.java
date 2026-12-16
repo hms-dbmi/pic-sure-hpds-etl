@@ -214,7 +214,7 @@ public class QaPipelineCountsJob extends AbstractJob<QaPipelineCountsJob.Output>
         for (String id : filter) {
             if (!selectedIds.contains(id)) {
                 report.add(ValidationIssue.warning("STUDY_FILTER_UNMATCHED",
-                        id + " is in --study-filter but is not a ready study in the managed inputs; not checked",
+                        id + " is in --study-filter but is not a ready, non-public study in the managed inputs; not checked",
                         Map.of("studyId", id)));
             }
         }

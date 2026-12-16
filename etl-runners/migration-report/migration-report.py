@@ -62,6 +62,8 @@ from datetime import datetime, timezone
 REPORT_VERSION = 1
 STATUS_ORDER = ["NOT_MIGRATED", "RERUN_NEEDED", "NOT_REACHED", "MIGRATED_WITH_GAPS", "MIGRATED"]
 STUDY_ID = re.compile(r"phs\d{6}")
+# A public study's one consent code (ConsentGroups.PUBLIC_CONSENT_CODE): its partition is the study id alone.
+PUBLIC_CONSENT_CODE = "public"
 ACTIONS = {
     "MISSING_DATA": "Stage the missing file(s) for the study, then re-run it (STUDY_FILTER).",
     "MALFORMED_DATA": "Fix or replace the malformed file(s) named in the detail, then re-run the study.",
@@ -78,6 +80,11 @@ STATUS_BY_CATEGORY = {
     "PARTIAL_DATA": "MIGRATED_WITH_GAPS",
     "OUTPUT_WARNING": "MIGRATED_WITH_GAPS",
 }
+
+
+def partition(sid, code):
+    """{study}.c{code}, or a public study's id alone, as ConsentGroups.partition names it."""
+    return sid if code == PUBLIC_CONSENT_CODE else f"{sid}.c{code}"
 
 
 def newest(pattern):
@@ -117,6 +124,9 @@ def issue_study(issue):
     ctx = issue.get("context") or issue.get("details") or {}
     if ctx.get("studyId"):
         return ctx["studyId"]
+    # {study}/allConcepts/c{code}: a public study's id is no phs id, so take the folder's first part.
+    if "/allConcepts/" in (ctx.get("folder") or ""):
+        return ctx["folder"].split("/", 1)[0]
     for text in (ctx.get("folder"), issue.get("location"), issue.get("message")):
         m = STUDY_ID.search(text or "")
         if m:
@@ -193,7 +203,7 @@ def main(argv):
     def consent(sid, code):
         c = study(sid)["consents"]
         if code not in c:
-            c[code] = OrderedDict(consentCode=code, partition=f"{sid}.c{code}", participantsLoaded=None,
+            c[code] = OrderedDict(consentCode=code, partition=partition(sid, code), participantsLoaded=None,
                                   participantsSplit=None, splitRows=None, inManifest=None, manifestVersionId=None)
         return c[code]
 

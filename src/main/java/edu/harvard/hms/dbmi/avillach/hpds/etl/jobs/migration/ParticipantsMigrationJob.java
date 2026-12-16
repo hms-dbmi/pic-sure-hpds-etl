@@ -18,7 +18,9 @@ import edu.harvard.hms.dbmi.avillach.hpds.etl.core.validation.Severity;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.core.validation.ValidationIssue;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.core.validation.ValidationReport;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.jobs.migration.DbgapMultiFileReader.SubjectTable;
+import edu.harvard.hms.dbmi.avillach.hpds.etl.jobs.participants.PublicPopulateRdsParticipantsJob;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.jobs.participants.SstrPopulateRdsParticipantsJob;
+import edu.harvard.hms.dbmi.avillach.hpds.etl.model.ConsentGroups;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.model.SstrFiles;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.repository.ParticipantRepository;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.service.ManagedInputRow;
@@ -95,6 +97,9 @@ import java.util.stream.Stream;
  *       loads RDS from the Subject/Sample MULTI files.</li>
  *   <li>Otherwise the study <b>fails</b>, and is listed as having no participant source.</li>
  * </ol>
+ * A <b>public</b> study (managed-inputs Study Type {@code public}) has no SSTR or MULTI files and
+ * aligns to nothing else: {@link PublicPopulateRdsParticipantsJob} indexes the ids of its patient
+ * mapping directly, with the study id as their source, and its mapping file is built from those.
  * Either way this job then resolves legacy-hpds-id &rarr; new-hpds-id pairs by joining the
  * patient mapping file's id against the source file's dbGaP subject id or the study's own
  * subject id (the mapping file's id may be either).
@@ -133,8 +138,9 @@ import java.util.stream.Stream;
  * UNKNOWN (see {@link #abortUnlessDataFailure}).
  *
  * <p>Enabled by {@code etl.jobs.participants-migration.enabled=true}, and also requires
- * {@code etl.jobs.sstr-populate-rds-participants.enabled=true} and
- * {@code etl.jobs.multi-populate-rds-participants.enabled=true} because it injects both sub-jobs.
+ * {@code etl.jobs.sstr-populate-rds-participants.enabled=true},
+ * {@code etl.jobs.multi-populate-rds-participants.enabled=true} and
+ * {@code etl.jobs.public-populate-rds-participants.enabled=true} because it injects all three sub-jobs.
  * All are on the condition so disabling a sub-job removes this bean rather than breaking context
  * startup on a missing dependency.
  */
@@ -142,7 +148,8 @@ import java.util.stream.Stream;
 @ConditionalOnProperty(
         name = {"etl.jobs.participants-migration.enabled",
                 "etl.jobs.sstr-populate-rds-participants.enabled",
-                "etl.jobs.multi-populate-rds-participants.enabled"},
+                "etl.jobs.multi-populate-rds-participants.enabled",
+                "etl.jobs.public-populate-rds-participants.enabled"},
         havingValue = "true")
 public class ParticipantsMigrationJob extends AbstractJob<ParticipantsMigrationJob.Output> {
 
@@ -196,6 +203,7 @@ public class ParticipantsMigrationJob extends AbstractJob<ParticipantsMigrationJ
     private final ParticipantRepository participants;
     private final SstrPopulateRdsParticipantsJob sstrJob;
     private final MultiPopulateRdsParticipantsJob multiJob;
+    private final PublicPopulateRdsParticipantsJob publicJob;
     private final JobExecutor executor;
 
     public ParticipantsMigrationJob(IoResolver io,
@@ -204,6 +212,7 @@ public class ParticipantsMigrationJob extends AbstractJob<ParticipantsMigrationJ
                                      ParticipantRepository participants,
                                      SstrPopulateRdsParticipantsJob sstrJob,
                                      MultiPopulateRdsParticipantsJob multiJob,
+                                     PublicPopulateRdsParticipantsJob publicJob,
                                      JobExecutor executor) {
         this.io = io;
         this.delimitedReader = delimitedReader;
@@ -212,6 +221,7 @@ public class ParticipantsMigrationJob extends AbstractJob<ParticipantsMigrationJ
         this.participants = participants;
         this.sstrJob = sstrJob;
         this.multiJob = multiJob;
+        this.publicJob = publicJob;
         this.executor = executor;
     }
 
@@ -487,8 +497,12 @@ public class ParticipantsMigrationJob extends AbstractJob<ParticipantsMigrationJ
         SourceTrace trace = new SourceTrace(row.studyId());
         StudyResult result;
         try {
-            StudyFiles files = discoverStudyFiles(baseUri, row, stagingDir, trace);
-            result = processStudy(row, files, batchSize, ctx, trace);
+            if (row.isPublic()) {
+                result = migratePublicStudy(row, baseUri, stagingDir, batchSize, ctx, trace);
+            } else {
+                StudyFiles files = discoverStudyFiles(baseUri, row, stagingDir, trace);
+                result = processStudy(row, files, batchSize, ctx, trace);
+            }
         } catch (InfrastructureException | RunAbortedException e) {
             throw e;
         } catch (Exception e) {
@@ -619,6 +633,62 @@ public class ParticipantsMigrationJob extends AbstractJob<ParticipantsMigrationJ
         io.copyToLocal(pmUri, localPm);
 
         return new StudyFiles(rawDataDir, studyDir, localSstr, subjectMultis, sampleMultis, dataDicts, localPm);
+    }
+
+    /**
+     * Migrates a public study: indexes the ids of its patient mapping with
+     * {@link PublicPopulateRdsParticipantsJob} (source = the study id), then maps each row's legacy
+     * HPDS id to the id its own patient id was given. It has no SSTR or MULTI files to look for.
+     */
+    private StudyResult migratePublicStudy(ManagedInputRow row, String baseUri, Path stagingDir, int batchSize,
+                                           JobContext ctx, SourceTrace trace) {
+        String studyId = row.studyId();
+        String pmUri = patientMappingUri(baseUri, row);
+        String pmFile = pmUri.substring(pmUri.lastIndexOf('/') + 1);
+        Path localPm = stagingDir.resolve(studyId).resolve(pmFile);
+        io.copyToLocal(pmUri, localPm);
+        List<PatientMappingRow> patientMappings = readPatientMapping(localPm.toString());
+        if (patientMappings.isEmpty()) {
+            throw new DataException("Patient mapping for study " + studyId + " yielded no subjects; "
+                    + "refusing to proceed. Check that the file is complete.");
+        }
+
+        JobResult result = executor.run(publicJob, Map.of("input", localPm.toString(), "study-id", studyId,
+                        "batch-size", String.valueOf(batchSize),
+                        SstrPopulateRdsParticipantsJob.PARAM_GENOMIC, String.valueOf(row.isGenomic()),
+                        PublicPopulateRdsParticipantsJob.PARAM_HEADER, "false"),
+                ctx.runId() + "-" + studyId + "-public");
+        if (!result.isSuccess()) {
+            String message = describeFailure(result);
+            abortUnlessDataFailure(result, "public", studyId, message);
+            trace.issue(Severity.ERROR, "PUBLIC_LOAD_FAILED", pmFile,
+                    "public sub-job failed (" + result.getExitCode() + "): " + message, List.of());
+            throw new DataException("public job failed for study " + studyId + ": " + message);
+        }
+        trace.source = Source.PUBLIC;
+        trace.participantsByConsent = countsByConsent(result);
+
+        Map<String, Long> idBySubject = participants.findIdsChunked(
+                patientMappings.stream().map(PatientMappingRow::id).distinct().toList(), studyId, batchSize);
+        List<MappingRow> rows = new ArrayList<>();
+        List<String> unresolved = new ArrayList<>();
+        for (PatientMappingRow pm : patientMappings) {
+            Long hpdsId = idBySubject.get(pm.id());
+            if (hpdsId == null) {
+                unresolved.add(pm.oldHpdsId());
+            } else {
+                rows.add(new MappingRow(pm.oldHpdsId(), hpdsId, pm.id()));
+            }
+        }
+        trace.mappedByConsent = Map.of(ConsentGroups.PUBLIC_CONSENT_CODE,
+                rows.stream().map(MappingRow::commonDbgapId).distinct().count());
+        writeMappingFile(ctx, studyId, rows);
+        if (rows.isEmpty()) {
+            // Fails this study only: the others in the run are unaffected.
+            throw new DataException("Study " + studyId + ": none of its patient mapping ids resolved to a "
+                    + "participant the public load indexed");
+        }
+        return StudyResult.success(studyId, row.abv(), Source.PUBLIC, rows.size(), unresolved, trace.snapshot());
     }
 
     private static String patientMappingUri(String baseUri, ManagedInputRow row) {
@@ -998,7 +1068,8 @@ public class ParticipantsMigrationJob extends AbstractJob<ParticipantsMigrationJ
                 .append(ctx.runId()).append(")\n\n")
                 .append("Each study uses its SSTR when it has a usable one, otherwise its Subject/Sample MULTI files; ")
                 .append("a study with neither file is skipped; one whose files are unusable fails; one whose patient ")
-                .append("mapping resolves to none of its subjects is skipped and needs data review.\n\n");
+                .append("mapping resolves to none of its subjects is skipped and needs data review. A public study ")
+                .append("indexes its patient mapping's own ids.\n\n");
 
         Map<String, List<StudyResult>> groups = new LinkedHashMap<>();
         groups.put("Loaded from SSTR", results.stream().filter(r -> r.success() && r.source() == Source.SSTR).toList());
@@ -1006,6 +1077,8 @@ public class ParticipantsMigrationJob extends AbstractJob<ParticipantsMigrationJ
                 .filter(r -> r.success() && r.source() == Source.MULTI && r.usage().sstrFile() == null).toList());
         groups.put("Loaded from MULTI (SSTR malformed)", results.stream()
                 .filter(r -> r.success() && r.source() == Source.MULTI && r.usage().sstrFile() != null).toList());
+        groups.put("Loaded as a public study (patient mapping ids)", results.stream()
+                .filter(r -> r.success() && r.source() == Source.PUBLIC).toList());
         groups.put("Skipped: no participant files", results.stream()
                 .filter(r -> r.skipped() && !r.needsReview()).toList());
         groups.put("Skipped: needs data review (no patient mapping row resolved)", results.stream()
@@ -1286,7 +1359,8 @@ public class ParticipantsMigrationJob extends AbstractJob<ParticipantsMigrationJ
                         Map.of("studyId", result.studyId(), "reason", NO_PARTICIPANT_FILES)));
             } else {
                 String reason = usage.hasIssue("NO_PARTICIPANT_SOURCE") ? "NO_PARTICIPANT_SOURCE"
-                        : usage.hasIssue("MULTI_LOAD_FAILED") ? "MULTI_LOAD_FAILED" : "OTHER";
+                        : usage.hasIssue("MULTI_LOAD_FAILED") ? "MULTI_LOAD_FAILED"
+                        : usage.hasIssue("PUBLIC_LOAD_FAILED") ? "PUBLIC_LOAD_FAILED" : "OTHER";
                 report.add(ValidationIssue.error("STUDY_FAILED", result.studyId() + ": " + result.errorMessage(),
                         null, Map.of("studyId", result.studyId(), "reason", reason)));
             }
@@ -1326,6 +1400,7 @@ public class ParticipantsMigrationJob extends AbstractJob<ParticipantsMigrationJ
                 .metric("subjectsWithoutConsent", skipped)
                 .metric("sstrStudyIds", idsWhere(results, r -> r.success() && r.source() == Source.SSTR))
                 .metric("multiStudyIds", idsWhere(results, r -> r.success() && r.source() == Source.MULTI))
+                .metric("publicStudyIds", idsWhere(results, r -> r.success() && r.source() == Source.PUBLIC))
                 .metric("sstrFallbackStudyIds", idsWhere(results, r -> "malformed".equals(r.usage().sstrStatus())))
                 .metric("noParticipantSourceStudyIds", idsWhere(results,
                         r -> r.usage().hasIssue("NO_PARTICIPANT_SOURCE") || r.usage().hasIssue(NO_PARTICIPANT_FILES)))
@@ -1338,7 +1413,7 @@ public class ParticipantsMigrationJob extends AbstractJob<ParticipantsMigrationJ
 
     /** Where a study's participants came from. */
     public enum Source {
-        SSTR("sstr"), MULTI("multi"), NONE("none");
+        SSTR("sstr"), MULTI("multi"), PUBLIC("public"), NONE("none");
 
         private final String label;
 

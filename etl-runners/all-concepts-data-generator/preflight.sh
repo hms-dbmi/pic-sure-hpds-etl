@@ -59,7 +59,8 @@ echo ""
 
 # --- checks ---
 
-check "study-id matches phs######: $STUDY_ID" bash -c '[[ "$1" =~ ^phs[0-9]{6}$ ]]' -- "$STUDY_ID"
+# A public study's id need not be phs######: the job checks that against the study's consents.
+check "study-id is phs###### or a public study's id: $STUDY_ID" bash -c '[[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]]' -- "$STUDY_ID"
 
 check "mapping file exists: $MAPPING" uri_exists "$MAPPING"
 

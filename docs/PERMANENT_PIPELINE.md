@@ -11,6 +11,7 @@ Orchestrated by [`/Jenkinsfile`](../Jenkinsfile) (Jenkins job `hpds-etl-pipeline
 ## Table of Contents
 
 - [Pipeline DAG](#pipeline-dag)
+- [Public Studies](#public-studies)
 - [Trigger Modes](#trigger-modes)
 - [Pre-flight Only](#pre-flight-only)
 - [Stage 1: Build and Test](#stage-1-build-and-test)
@@ -115,6 +116,35 @@ per-job parameters, well under the 64 KB "Method too large" limit Declarative co
 Per-study allConcepts runs after VCF rather than straight after the SSTR load: it needs only
 the study's participants and consents, and placing it last means a generation failure stops
 just the merge, not the global AllConcepts and VCF outputs.
+
+---
+
+## Public Studies
+
+A study whose managed-inputs `Study Type` is `public` has no dbGaP consents and aligns to nothing
+else. Its id need not be `phs######` (letters, digits, `_` and `-`, no period). Throughout both pipelines:
+
+| What | Public study |
+|---|---|
+| `participants` | one row per patient id, `source` = the study id |
+| `consents` | one row per participant, `consent_code` = `public`, blank abbreviation |
+| `samples` | only when `Data Type` is `P/G`: sample id = subject id, `sample_source` = the study id |
+| allConcepts folder | `{study_id}/allConcepts/cpublic/` (the ordinary `c{code}` rule) |
+| Partition (manifest, VCF index) and `_consents` value | the study id alone, e.g. `ORCHID` |
+| `_studies_consents` | `\_studies_consents\{study_id}\`, no consent level below it |
+| VCF indexes | every sample, no `NWD` filter |
+| QA pipeline counts | not checked: dbGaP has no summary of it |
+
+From the participant DB on, the consent code `public` is what marks the study (`ConsentGroups`), so
+`split-allconcepts`, `all-concepts-data-generator`, `generate-global-all-concepts`, `create-vcf-indexes`
+and the manifest need no flag. They accept a non-`phs` id only when the study's consents are all `public`.
+
+In the permanent pipeline, a public study's data is a single CSV in its decoded data folder,
+whose first column holds the patient ids. Resolve studies takes that CSV as its participant input
+(the study is excluded unless there is exactly one), and Load SSTR participants runs the
+`sstr-populate-rds-participants` runner with `PUBLIC=true`, which runs
+`public-populate-rds-participants` on it instead of the SSTR load. The per-study allConcepts stage is
+unchanged: the same CSV and the concept mapping.
 
 ---
 

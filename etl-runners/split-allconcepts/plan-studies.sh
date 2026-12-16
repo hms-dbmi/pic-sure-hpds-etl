@@ -9,7 +9,8 @@
 #          for its spool (the split job stages roughly the input size on disk)
 #
 # Largest first, so the longest runs start at the beginning instead of trailing the stage.
-# A study whose input is missing (or whose id is not phs######) is reported, not planned.
+# A study whose input is missing (or whose id is not a well-formed study id: phs######, or a public
+# study's letters, digits, _ and -) is reported, not planned.
 #
 # Usage: plan-studies.sh <studies.tsv> <out-dir>
 #   studies.tsv  one study per line: <study_id> TAB <abbreviation> TAB <mapping_uri>
@@ -79,7 +80,7 @@ while IFS=$'\t' read -r sid abv mapping || [[ -n "$sid" ]]; do
   [[ -z "$sid" ]] && continue
   n=$((n + 1))
   printf '%s\t%s\t%s\t%s\n' "$n" "$sid" "$abv" "$mapping" >> "$WORK/studies"
-  if [[ "$sid" =~ ^phs[0-9]{6}$ ]]; then
+  if [[ "$sid" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]]; then
     key="${PREFIX:+$PREFIX/}$sid/legacy/allConcepts/${sid}_allConcepts_new_search_with_data_analyzer.csv"
     printf '%s %s %s %s\n' "$n" "$key" "$BUCKET" "$WORK" >> "$WORK/requests"
   else
@@ -120,7 +121,7 @@ while IFS=$'\t' read -r i sid abv mapping; do
     missing)
       printf '%s\t%s\t%s\t%s\n' "$sid" "$abv" "$input" "legacy allConcepts input not found" >> "$OUT/missing.tsv" ;;
     invalid)
-      printf '%s\t%s\t%s\t%s\n' "$sid" "$abv" "" "study id is not phs###### (6 digits)" >> "$OUT/missing.tsv" ;;
+      printf '%s\t%s\t%s\t%s\n' "$sid" "$abv" "" "study id is not phs###### or a public study's id (letters, digits, _ and -)" >> "$OUT/missing.tsv" ;;
     *)
       echo "plan-studies: $sid: could not check $input: $detail" >&2
       errors=$((errors + 1)) ;;

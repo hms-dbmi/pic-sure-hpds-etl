@@ -77,7 +77,8 @@ STUDY_ID = re.compile(r"phs\d{6}")
 OK_RESULTS = ("SUCCESS", "UNSTABLE")
 PER_STUDY_STAGES = (
     # (key, stage name, report glob under <key>/<study>/)
-    ("sstr", "sstr-populate-rds-participants", "**/sstr-populate-rds-participants-*.json"),
+    # A public study's runner runs public-populate-rds-participants instead, with the same metrics.
+    ("sstr", "sstr-populate-rds-participants", "**/*-populate-rds-participants-*.json"),
     ("per-study-all-concepts", "all-concepts-data-generator", "**/all-concepts-data-generator-*.json"),
 )
 RUN_STAGES = (
@@ -136,11 +137,20 @@ def issues(report):
     return out
 
 
+def folder_study(label):
+    """The study of a consent folder label ({study}/allConcepts/c{code}): a public study's id is no phs id."""
+    if label and "/allConcepts/" in label:
+        return label.split("/", 1)[0]
+    return None
+
+
 def issue_study(issue):
-    """The study an issue is about: its context, or the first phs id in its location or message."""
+    """The study an issue is about: its context, its folder, or the first phs id in its location or message."""
     ctx = issue.get("context") or {}
     if ctx.get("studyId"):
         return ctx["studyId"]
+    if folder_study(ctx.get("folder")):
+        return folder_study(ctx.get("folder"))
     for text in (ctx.get("folder"), issue.get("location"), issue.get("message")):
         m = STUDY_ID.search(text or "")
         if m:
@@ -329,7 +339,7 @@ def main(argv):
         merge_stage["foldersReport"] = rel(folders_path)
         for label, entry in ((load_json(folders_path) or {}).get("actions") or {}).items():
             m = STUDY_ID.search(label or "")
-            sid = m.group(0) if m else None
+            sid = folder_study(label) or (m.group(0) if m else None)
             entry = entry or {}
             if entry.get("action") == "FAILED" and sid in studies and studies[sid]["plan"] != "excluded":
                 review(sid, "merge-allconcepts", "FAILED", "MERGE_FOLDER_FAILED",

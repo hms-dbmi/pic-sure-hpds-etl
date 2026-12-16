@@ -13,6 +13,8 @@ import edu.harvard.hms.dbmi.avillach.hpds.etl.core.util.Strings;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.core.validation.ValidationIssue;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.core.validation.ValidationReport;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.model.Consent;
+import edu.harvard.hms.dbmi.avillach.hpds.etl.model.ConsentGroups;
+import edu.harvard.hms.dbmi.avillach.hpds.etl.model.StudyIds;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.repository.ConsentRepository;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
@@ -49,6 +51,11 @@ import java.util.stream.Stream;
  * dropped as {@code FOREIGN_CONCEPTS}: some legacy allConcepts files
  * carry other studies' concepts for the participants they share, and those rows belong to the other
  * study's partitions, never this one's.
+ *
+ * <p>A public study (its consents all {@value ConsentGroups#PUBLIC_CONSENT_CODE}; managed-inputs Study
+ * Type {@code public}) may have any well-formed id, and its concepts need not name an accession: a
+ * row is its own unless its first node is a global ({@code _...}) or names another study's accession.
+ * All its rows go to its one partition, {@code cpublic}.
  *
  * <p>Delete once the migration has run in every environment.
  */
@@ -111,9 +118,10 @@ public class SplitAllConceptsJob extends AbstractJob<SplitAllConceptsJob.Output>
     @Override
     protected void validateInput(JobContext ctx, ValidationReport report) {
         String studyId = ctx.require("study-id");
-        if (!studyId.matches("^phs\\d{6}$")) {
-            report.error("BAD_STUDY_ID",
-                    "study-id must match phs###### (exactly 6 digits), got: " + studyId, "--study-id");
+        // Whether the study is public is known only from its consents: execute() checks the rest.
+        if (!StudyIds.isWellFormed(studyId)) {
+            report.error("BAD_STUDY_ID", "study-id must be " + StudyIds.describe(false) + ", or for a public study "
+                    + StudyIds.describe(true) + ", got: " + studyId, "--study-id");
         }
         // A blank --abbreviation needs no check here: JobContext treats blank as absent, so it
         // already fails MISSING_PARAM.
@@ -138,6 +146,14 @@ public class SplitAllConceptsJob extends AbstractJob<SplitAllConceptsJob.Output>
             throw new DataException("No consents found in the database for study " + studyId);
         }
         log.info("Loaded {} consent assignment(s) for study {}", consentByHpdsId.size(), studyId);
+        boolean isPublic = consentByHpdsId.values().stream().allMatch(ConsentGroups::isPublic);
+        if (!StudyIds.isValid(studyId, isPublic)) {
+            throw new DataException("study-id must be " + StudyIds.describe(false) + " for a study that is not "
+                    + "public (its consents are not all '" + ConsentGroups.PUBLIC_CONSENT_CODE + "'), got: " + studyId);
+        }
+        if (isPublic) {
+            log.info("Study {} is public: every row goes to its one partition", studyId);
+        }
 
         // Rows are spooled to one local temp file per consent group rather than held in
         // heap: parent studies' inputs run to tens of GB (phs000200 is 34 GB) and the
@@ -184,7 +200,7 @@ public class SplitAllConceptsJob extends AbstractJob<SplitAllConceptsJob.Output>
                         continue;
                     }
                     String firstNode = firstNode(conceptPath);
-                    if (!belongsToStudy(firstNode, studyId)) {
+                    if (!(isPublic ? belongsToPublicStudy(firstNode, studyId) : belongsToStudy(firstNode, studyId))) {
                         foreignConceptRows++;
                         foreignRowsByFirstNode.merge(firstNode, 1L, Long::sum);
                         if (foreignConceptSample.size() < FOREIGN_SAMPLE_SIZE) {
@@ -356,6 +372,24 @@ public class SplitAllConceptsJob extends AbstractJob<SplitAllConceptsJob.Output>
             any = true;
         }
         return any;
+    }
+
+    /**
+     * True when a public study's first node is its own: not a global ({@code _...}, which has its own
+     * allConcepts), and naming no accession but the study id, if any. A public study's concepts need
+     * not name it.
+     */
+    static boolean belongsToPublicStudy(String firstNode, String studyId) {
+        if (firstNode.startsWith("_")) {
+            return false;
+        }
+        Matcher m = ACCESSION.matcher(firstNode);
+        while (m.find()) {
+            if (!m.group().equalsIgnoreCase(studyId)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** The {@link #FOREIGN_NODES_REPORTED} largest counts, largest first, the rest summed under {@link #OTHER_NODES}. */

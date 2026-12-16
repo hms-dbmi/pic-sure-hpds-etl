@@ -2,6 +2,7 @@ package edu.harvard.hms.dbmi.avillach.hpds.etl.repository;
 
 import edu.harvard.hms.dbmi.avillach.hpds.etl.core.exception.InfrastructureException;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.model.ConceptPaths;
+import edu.harvard.hms.dbmi.avillach.hpds.etl.model.ConsentGroups;
 import org.postgresql.PGConnection;
 import org.springframework.stereotype.Repository;
 
@@ -58,10 +59,11 @@ public class GlobalAllConceptsRepository {
     }
 
     /**
-     * A study's {@code consents} rows: how many, and how many (and which codes) have a blank
-     * abbreviation, so no individual {@code _studies_consents} path.
+     * A study's {@code consents} rows: how many, how many (and which codes) have a blank
+     * abbreviation, so no individual {@code _studies_consents} path, and how many are a public
+     * study's, which never have one (not counted as blank abbreviations).
      */
-    public record ConsentStats(long rows, long emptyAbbreviations, String emptyAbbreviationCodes) {
+    public record ConsentStats(long rows, long emptyAbbreviations, String emptyAbbreviationCodes, long publicRows) {
     }
 
     /**
@@ -80,6 +82,8 @@ public class GlobalAllConceptsRepository {
         private static final String IDENTITIES = "gac_identities";
         /** A consent with an abbreviation: anything but whitespace. */
         private static final String HAS_ABBREVIATION = "c.consent_abbreviation ~ '\\S'";
+        /** A public study's consent: it has no consent groups, so no individual path. */
+        private static final String IS_PUBLIC = "c.consent_code = " + literal(ConsentGroups.PUBLIC_CONSENT_CODE);
 
         private final Connection conn;
 
@@ -125,17 +129,19 @@ public class GlobalAllConceptsRepository {
 
         /** Per ready study with any {@code consents} rows; a study without is absent. */
         public Map<String, ConsentStats> consentStats() {
+            String blank = "NOT " + HAS_ABBREVIATION + " AND NOT " + IS_PUBLIC;
             String sql = "SELECT c.study_id, COUNT(*) AS n, "
-                    + "       COUNT(*) FILTER (WHERE NOT " + HAS_ABBREVIATION + ") AS empty, "
+                    + "       COUNT(*) FILTER (WHERE " + blank + ") AS empty, "
                     + "       string_agg(DISTINCT c.consent_code, ', ' ORDER BY c.consent_code) "
-                    + "           FILTER (WHERE NOT " + HAS_ABBREVIATION + ") AS empty_codes "
+                    + "           FILTER (WHERE " + blank + ") AS empty_codes, "
+                    + "       COUNT(*) FILTER (WHERE " + IS_PUBLIC + ") AS public_rows "
                     + "FROM consents c JOIN " + STUDIES + " s ON s.study_id = c.study_id "
                     + "GROUP BY c.study_id";
             Map<String, ConsentStats> stats = new LinkedHashMap<>();
             try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery(sql)) {
                 while (rs.next()) {
                     stats.put(rs.getString("study_id"), new ConsentStats(rs.getLong("n"), rs.getLong("empty"),
-                            rs.getString("empty_codes")));
+                            rs.getString("empty_codes"), rs.getLong("public_rows")));
                 }
                 return stats;
             } catch (SQLException e) {
@@ -156,9 +162,10 @@ public class GlobalAllConceptsRepository {
 
         /**
          * Writes every row of {@code global_AllConcepts.csv}, each field quoted, and returns how many:
-         * {@code µ_studies_consentsµ} once per participant; per consent, {@code µ_consentsµ},
-         * {@code µ_studies_consentsµstudyµ} and (when it has an abbreviation)
-         * {@code µ_studies_consentsµstudyµabbreviationµ}; then each identity row once.
+         * {@code µ_studies_consentsµ} once per participant; per consent, {@code µ_consentsµ} (value
+         * {@code study.c{code}}, or a public study's id alone; see {@link ConsentGroups#partition}),
+         * {@code µ_studies_consentsµstudyµ} and (when it has an abbreviation, and is not a public
+         * study's) {@code µ_studies_consentsµstudyµabbreviationµ}; then each identity row once.
          */
         public long copyConcepts(OutputStream out) throws IOException {
             String consents = " FROM consents c JOIN " + STUDIES + " s ON s.study_id = c.study_id";
@@ -168,12 +175,13 @@ public class GlobalAllConceptsRepository {
                     + participants() + ") p"
                     + " UNION ALL "
                     + "SELECT c.hpds_id, " + literal(ConceptPaths.CONSENTS) + ", '', "
-                    + "       c.study_id || '.c' || c.consent_code, '0'" + consents
+                    + "       CASE WHEN " + IS_PUBLIC + " THEN c.study_id ELSE c.study_id || '.c' || c.consent_code END, '0'"
+                    + consents
                     + " UNION ALL "
                     + "SELECT c.hpds_id, " + studyPath + ", '', 'TRUE', '0'" + consents
                     + " UNION ALL "
                     + "SELECT c.hpds_id, " + studyPath + " || c.consent_abbreviation || 'µ', '', 'TRUE', '0'"
-                    + consents + " WHERE " + HAS_ABBREVIATION
+                    + consents + " WHERE " + HAS_ABBREVIATION + " AND NOT " + IS_PUBLIC
                     + " UNION ALL "
                     + "SELECT hpds_id, concept, '', value, '0' FROM " + IDENTITIES
                     + ") TO STDOUT WITH (FORMAT csv, FORCE_QUOTE *)", out);

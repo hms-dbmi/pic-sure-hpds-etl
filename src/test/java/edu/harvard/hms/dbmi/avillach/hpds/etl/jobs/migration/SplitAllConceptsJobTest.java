@@ -10,6 +10,7 @@ import edu.harvard.hms.dbmi.avillach.hpds.etl.core.job.JobExecutor;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.core.job.JobResult;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.core.report.ReportWriter;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.model.Consent;
+import edu.harvard.hms.dbmi.avillach.hpds.etl.model.ConsentGroups;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.repository.ConsentRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -255,7 +256,7 @@ class SplitAllConceptsJobTest {
         Path dummyFile = tempDir.resolve("dummy.csv");
 
         JobResult result = executor.run(job, Map.of(
-                "study-id", "bad-id",
+                "study-id", "bad.id",
                 "abbreviation", "TST",
                 "input", dummyFile.toString(),
                 "mapping", dummyFile.toString(),
@@ -264,6 +265,55 @@ class SplitAllConceptsJobTest {
         assertThat(result.getExitCode()).isEqualTo(ExitCode.VALIDATION_FAILED);
         assertThat(result.getInputValidation().getIssues())
                 .anyMatch(i -> i.code().equals("BAD_STUDY_ID"));
+    }
+
+    @Test
+    void fails_on_a_non_phs_study_id_whose_consents_are_not_public() throws Exception {
+        String studyId = "ORCHID";
+        Path mappingCsv = writeMappingCsv("100,1,S1");
+        Path allConceptsCsv = writeAllConceptsCsv("\"100\",\"µORCHIDµtestµ\",\"\",\"val\",\"0\"");
+        when(consentRepository.findByStudyId(studyId)).thenReturn(List.of(new Consent(1L, studyId, "1", "GRU")));
+
+        JobResult result = executor.run(job, Map.of(
+                "study-id", studyId,
+                "abbreviation", "ORCH",
+                "input", allConceptsCsv.toString(),
+                "mapping", mappingCsv.toString(),
+                "output", tempDir.resolve("output").toString()), "test-not-public");
+
+        assertThat(result.getExitCode()).isEqualTo(ExitCode.DATA_ERROR);
+        assertThat(result.getErrorMessage()).contains("not public");
+    }
+
+    @Test
+    void splits_a_public_study_into_its_one_partition() throws Exception {
+        String studyId = "ORCHID";
+        Path mappingCsv = writeMappingCsv("100,1,P1", "200,2,P2");
+        Path allConceptsCsv = writeAllConceptsCsv(
+                "\"100\",\"µORCHIDµdemographicsµAGEµ\",\"42\",\"\",\"0\"",
+                // A public study's concepts need not name it...
+                "\"200\",\"µDemographicsµSEXµ\",\"\",\"Male\",\"0\"",
+                // ...but globals and other studies' concepts are still not its own.
+                "\"200\",\"µ_studies_consentsµORCHIDµ\",\"\",\"TRUE\",\"0\"",
+                "\"200\",\"µphs000007µdemographicsµAGEµ\",\"60\",\"\",\"0\"");
+        when(consentRepository.findByStudyId(studyId)).thenReturn(List.of(
+                new Consent(1L, studyId, ConsentGroups.PUBLIC_CONSENT_CODE, ""),
+                new Consent(2L, studyId, ConsentGroups.PUBLIC_CONSENT_CODE, "")));
+
+        Path outputDir = tempDir.resolve("output");
+        JobResult result = executor.run(job, Map.of(
+                "study-id", studyId,
+                "abbreviation", "ORCH",
+                "input", allConceptsCsv.toString(),
+                "mapping", mappingCsv.toString(),
+                "output", outputDir.toString()), "test-public");
+
+        assertThat(result.isSuccess()).isTrue();
+        Path partition = outputDir.resolve("ORCHID/allConcepts/cpublic/ORCHID_allConcepts_cpublic.csv");
+        assertThat(Files.readAllLines(partition, StandardCharsets.UTF_8)).containsExactly(
+                "\"1\",\"µORCHIDµdemographicsµAGEµ\",\"42\",\"\",\"0\"",
+                "\"2\",\"µDemographicsµSEXµ\",\"\",\"Male\",\"0\"");
+        assertThat(result.getMetrics().get("foreignConceptRows")).isEqualTo(2L);
     }
 
     @Test

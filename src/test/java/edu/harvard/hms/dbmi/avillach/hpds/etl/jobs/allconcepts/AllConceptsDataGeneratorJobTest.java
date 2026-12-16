@@ -14,6 +14,7 @@ import edu.harvard.hms.dbmi.avillach.hpds.etl.core.validation.Severity;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.jobs.harmonized.DccHarmonization;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.jobs.harmonized.Harmonizations;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.model.Consent;
+import edu.harvard.hms.dbmi.avillach.hpds.etl.model.ConsentGroups;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.model.Participant;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.repository.ConsentRepository;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.repository.ParticipantRepository;
@@ -264,11 +265,9 @@ class AllConceptsDataGeneratorJobTest {
 
     @Test
     void fails_validation_on_bad_study_id() {
-        when(consentRepository.findByStudyId("badid")).thenReturn(List.of());
-
         String outputDir = tempDir.resolve("output/").toString();
         JobResult result = executor.run(job, Map.of(
-                "study-id", "badid",
+                "study-id", "bad.id",
                 "data-dir", tempDir.resolve("data/").toString(),
                 "mapping", tempDir.resolve("mapping.csv").toString(),
                 "output", outputDir), "test-bad-study");
@@ -276,6 +275,48 @@ class AllConceptsDataGeneratorJobTest {
         assertThat(result.getExitCode()).isEqualTo(ExitCode.VALIDATION_FAILED);
         assertThat(result.getInputValidation().getIssues())
                 .anyMatch(i -> i.code().equals("BAD_STUDY_ID"));
+    }
+
+    @Test
+    void fails_on_a_non_phs_study_id_whose_consents_are_not_public() {
+        when(consentRepository.findByStudyId("ORCHID")).thenReturn(List.of(new Consent(id1, "ORCHID", "1", "GRU")));
+
+        JobResult result = executor.run(job, Map.of(
+                "study-id", "ORCHID",
+                "data-dir", tempDir.resolve("data/").toString(),
+                "mapping", tempDir.resolve("mapping.csv").toString(),
+                "output", tempDir.resolve("output/").toString()), "test-not-public");
+
+        assertThat(result.getExitCode()).isEqualTo(ExitCode.DATA_ERROR);
+        assertThat(result.getErrorMessage()).contains("not public");
+    }
+
+    @Test
+    void writes_a_public_study_to_its_one_partition() {
+        when(consentRepository.findByStudyId("ORCHID")).thenReturn(List.of(
+                new Consent(id1, "ORCHID", ConsentGroups.PUBLIC_CONSENT_CODE, ""),
+                new Consent(id2, "ORCHID", ConsentGroups.PUBLIC_CONSENT_CODE, "")));
+        when(participantRepository.findByStudyId("ORCHID")).thenReturn(List.of(
+                new Participant(id1, "P1", "ORCHID"),
+                new Participant(id2, "P2", "ORCHID")));
+        setupMappingFile("\"datafile.csv:1\",\"µORCHIDµAgeµ\",\"\",\"TEXT\",\"\"\n");
+        setupDataFile("datafile.csv", "patient_id,age\nP1,25\nP2,30\n");
+
+        String outputDir = tempDir.resolve("output/").toString();
+        JobResult result = executor.run(job, Map.of(
+                "study-id", "ORCHID",
+                "data-dir", tempDir.resolve("data/").toString(),
+                "mapping", tempDir.resolve("mapping.csv").toString(),
+                "output", outputDir,
+                "skip-analysis", "true"), "test-public");
+
+        assertThat(result.getExitCode()).isEqualTo(ExitCode.SUCCESS);
+        ArgumentCaptor<String> uriCaptor = ArgumentCaptor.forClass(String.class);
+        verify(ioResolver, org.mockito.Mockito.atLeastOnce()).writeOutput(uriCaptor.capture(),
+                ArgumentCaptor.forClass(IoResolver.IoWriter.class).capture());
+        assertThat(uriCaptor.getAllValues()).containsExactly(
+                outputDir + "/ORCHID/allConcepts/cpublic/ORCHID_allConcepts_cpublic.csv");
+        assertThat(result.getMetrics().get("participantsPerConsent")).isEqualTo(Map.of("cpublic", 2L));
     }
 
     @Test

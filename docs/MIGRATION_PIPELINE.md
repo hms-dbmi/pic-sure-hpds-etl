@@ -23,6 +23,7 @@ derived artifacts from newly migrated data.
 ## Table of Contents
 
 - [Pipeline DAG](#pipeline-dag)
+- [Public Studies](#public-studies)
 - [S3 Layout](#s3-layout)
 - [Pre-flight Only](#pre-flight-only)
 - [Stage 1: Build and Test](#stage-1-build-and-test)
@@ -123,6 +124,35 @@ ends with complete artifacts.
 
 The first four jobs can also be run locally via `--pipeline=migrate-all`, which uses the
 in-process `PipelineRunner` defined in `application.yml`.
+
+---
+
+## Public Studies
+
+A study whose managed-inputs `Study Type` is `public` has no dbGaP consents and aligns to nothing
+else. Its id need not be `phs######` (letters, digits, `_` and `-`, no period). Throughout both pipelines:
+
+| What | Public study |
+|---|---|
+| `participants` | one row per patient id, `source` = the study id |
+| `consents` | one row per participant, `consent_code` = `public`, blank abbreviation |
+| `samples` | only when `Data Type` is `P/G`: sample id = subject id, `sample_source` = the study id |
+| allConcepts folder | `{study_id}/allConcepts/cpublic/` (the ordinary `c{code}` rule) |
+| Partition (manifest, VCF index) and `_consents` value | the study id alone, e.g. `ORCHID` |
+| `_studies_consents` | `\_studies_consents\{study_id}\`, no consent level below it |
+| VCF indexes | every sample, no `NWD` filter |
+| QA pipeline counts | not checked: dbGaP has no summary of it |
+
+From the participant DB on, the consent code `public` is what marks the study (`ConsentGroups`), so
+`split-allconcepts`, `all-concepts-data-generator`, `generate-global-all-concepts`, `create-vcf-indexes`
+and the manifest need no flag. They accept a non-`phs` id only when the study's consents are all `public`.
+
+In the migration, a public study needs only its patient mapping
+(`legacy/data/{ABV}_PatientMapping.v2.csv`) and legacy allConcepts in the usual places: no SSTR or
+MULTI. `participants-migration` runs `public-populate-rds-participants` on the patient mapping's ids,
+then maps each row's legacy HPDS id to the id its own patient id got (`source` = `public` in the
+reports, metric `publicStudyIds`; a failed load is `PUBLIC_LOAD_FAILED`). The split keeps every row
+whose first node is not a global (`_…`) and names no other study's accession.
 
 ---
 

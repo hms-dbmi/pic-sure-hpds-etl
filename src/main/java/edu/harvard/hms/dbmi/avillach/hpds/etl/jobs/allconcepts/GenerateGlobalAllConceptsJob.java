@@ -39,7 +39,9 @@ import java.util.concurrent.atomic.AtomicLong;
  * {@link GlobalAllConceptsRepository}), streamed straight to the output; row order is not meaningful.
  *
  * <p>Every participant has one root {@code _studies_consents} row, value {@code TRUE}. Below it,
- * {@code _consents} and the {@code _studies_consents} study paths are per study. {@code _source_subject_id} and
+ * {@code _consents} and the {@code _studies_consents} study paths are per study. A public study's
+ * participants (consent code {@code public}) have {@code _consents} = the study id and
+ * {@code _studies_consents\{study_id}\}, but no consent level below it. {@code _source_subject_id} and
  * {@code _source_sample_id} are not: one participant (one dbGaP subject, one HPDS id) can be in
  * several studies, and a sample can be loaded by more than one of them, so each
  * {@code (hpds_id, value)} is written once, and {@value #IDENTITY_STUDIES_REPORT} records, for every
@@ -124,8 +126,8 @@ public class GenerateGlobalAllConceptsJob extends AbstractJob<GenerateGlobalAllC
                     continue;
                 }
                 // µ_consentsµ and µ_studies_consentsµstudyµ for every consent, and the individual
-                // path for those with an abbreviation.
-                rowsPerStudy.put(studyId, 3 * s.rows() - s.emptyAbbreviations());
+                // path for those with an abbreviation; a public study's have none.
+                rowsPerStudy.put(studyId, 3 * s.rows() - s.emptyAbbreviations() - s.publicRows());
                 if (s.emptyAbbreviations() > 0) {
                     emptyAbbreviationCounts.put(studyId, s.emptyAbbreviations());
                     log.warn("Skipping individual _studies_consents paths for {} consent row(s) of study {} "

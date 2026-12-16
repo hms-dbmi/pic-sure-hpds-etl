@@ -17,7 +17,9 @@ import edu.harvard.hms.dbmi.avillach.hpds.etl.model.AllConceptsRow;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.model.ConceptMapping;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.model.ConceptMapping.DataType;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.model.Consent;
+import edu.harvard.hms.dbmi.avillach.hpds.etl.model.ConsentGroups;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.model.Participant;
+import edu.harvard.hms.dbmi.avillach.hpds.etl.model.StudyIds;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.repository.ConsentRepository;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.repository.ParticipantRepository;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -39,14 +41,12 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
-import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 @Component
 @ConditionalOnProperty(name = "etl.jobs.all-concepts-data-generator.enabled", havingValue = "true")
 public class AllConceptsDataGeneratorJob extends AbstractJob<AllConceptsDataGeneratorJob.Output> {
 
-    private static final Pattern STUDY_ID_PATTERN = Pattern.compile("phs\\d{6}");
     private static final Set<String> NULL_EQUIVALENTS = Set.of(
             "null", "na", "n/a", "nan", "nil", "nill");
 
@@ -83,7 +83,9 @@ public class AllConceptsDataGeneratorJob extends AbstractJob<AllConceptsDataGene
         return JobExpectations.of(
                 List.of(
                         ParamSpec.required("study-id",
-                                "dbGaP study id, format phs###### (6 digits)", "phs001412"),
+                                "dbGaP study id, format phs###### (6 digits); a public study's id (its consents "
+                                        + "all '" + ConsentGroups.PUBLIC_CONSENT_CODE + "') may be "
+                                        + StudyIds.describe(true), "phs001412"),
                         ParamSpec.required("data-dir",
                                 "Directory or S3 prefix containing decoded data CSVs (local path or s3:// URI)",
                                 "s3://bucket/study/decoded_data/"),
@@ -108,10 +110,11 @@ public class AllConceptsDataGeneratorJob extends AbstractJob<AllConceptsDataGene
 
     @Override
     protected void validateInput(JobContext ctx, ValidationReport report) {
+        // Whether the study is public is known only from its consents: execute() checks the rest.
         ctx.get("study-id").ifPresent(studyId -> {
-            if (!STUDY_ID_PATTERN.matcher(studyId).matches()) {
-                report.error("BAD_STUDY_ID",
-                        "study-id must match phs###### (6 digits), got: " + studyId, "--study-id");
+            if (!StudyIds.isWellFormed(studyId)) {
+                report.error("BAD_STUDY_ID", "study-id must be " + StudyIds.describe(false)
+                        + ", or for a public study " + StudyIds.describe(true) + ", got: " + studyId, "--study-id");
             }
         });
         validateBooleanParam(ctx, report, "skip-analysis");
@@ -140,6 +143,11 @@ public class AllConceptsDataGeneratorJob extends AbstractJob<AllConceptsDataGene
         List<Consent> consents = consentRepository.findByStudyId(studyId);
         if (consents.isEmpty()) {
             throw new DataException("No consents found for study " + studyId + " in the database");
+        }
+        boolean isPublic = consents.stream().map(Consent::consentCode).allMatch(ConsentGroups::isPublic);
+        if (!StudyIds.isValid(studyId, isPublic)) {
+            throw new DataException("study-id must be " + StudyIds.describe(false) + " for a study that is not "
+                    + "public (its consents are not all '" + ConsentGroups.PUBLIC_CONSENT_CODE + "'), got: " + studyId);
         }
 
         Map<Long, Consent> consentById = new LinkedHashMap<>();

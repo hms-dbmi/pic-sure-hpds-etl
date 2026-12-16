@@ -121,13 +121,21 @@ plan_with_threshold_zero_puts_everything_in_the_pool() {
 
 plan_lists_missing_and_invalid_studies_without_failing() {
     given_input phs000001 10
-    studies $'phs000001\tA\ts3://m/1' $'phs000009\tGONE\ts3://m/9' $'phs12\tBAD\ts3://m/x'
+    studies $'phs000001\tA\ts3://m/1' $'phs000009\tGONE\ts3://m/9' $'phs.12\tBAD\ts3://m/x'
     run_plan
     expect_rc 0
     expect_eq "$(planned_rows | cut -f2)" "phs000001"
     expect_file_has "$T/plan/missing.tsv" $'phs000009\tGONE\ts3://data/root/phs000009/legacy/allConcepts/phs000009_allConcepts_new_search_with_data_analyzer.csv\tlegacy allConcepts input not found'
-    expect_file_has "$T/plan/missing.tsv" $'phs12\tBAD\t\tstudy id is not phs###### (6 digits)'
+    expect_file_has "$T/plan/missing.tsv" $'phs.12\tBAD\t\tstudy id is not phs###### or a public study\'s id (letters, digits, _ and -)'
     expect_out "phs000009: legacy allConcepts input not found"
+}
+
+plan_accepts_a_public_study_id() {
+    given_input ORCHID_1 10
+    studies $'ORCHID_1\tORCHID\ts3://m/o'
+    run_plan
+    expect_rc 0
+    expect_eq "$(planned_rows | cut -f2)" "ORCHID_1"
 }
 
 plan_fails_when_an_input_cannot_be_checked() {

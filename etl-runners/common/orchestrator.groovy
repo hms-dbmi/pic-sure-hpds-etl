@@ -76,7 +76,8 @@ def resolveStudies() {
         def sid = params.STUDY_ID.trim()
         def row = studies.find { it.studyId == sid }
         // An explicit reload: the ready/processed flags do not apply.
-        selected = [[studyId: sid, abv: row?.abv ?: '', genomic: row?.genomic, processed: false,
+        selected = [[studyId: sid, abv: row?.abv ?: '', genomic: row?.genomic, isPublic: row?.isPublic ?: false,
+                     processed: false,
                      // null when the study is not in managed inputs: its marks are unknown.
                      harmonizations: row?.harmonizations, input: params.INPUT?.trim() ?: '']]
     } else {
@@ -87,9 +88,10 @@ def resolveStudies() {
         }
     }
 
-    def bad = selected.findAll { !(it.studyId ==~ /^phs\d{6}$/) }
+    def bad = selected.findAll { !isValidStudyId(it.studyId, it.isPublic) }
     if (bad) {
-        error("Invalid study id(s) — must match phs###### (exactly 6 digits): ${bad*.studyId.join(', ')}")
+        error("Invalid study id(s) — must match phs###### (exactly 6 digits), or for a study whose Study Type " +
+              "is public, letters, digits, _ and - only: ${bad*.studyId.join(', ')}")
     }
     def dupes = duplicates(selected*.studyId)
     if (dupes) {
@@ -127,7 +129,7 @@ def resolveStudies() {
     def excludedIds = excluded*.studyId as Set
     for (s in selected) {
         def tag = s.processed ? '[processed]' : (s.studyId in excludedIds ? '[EXCLUDED]' : '[new]')
-        echo "  ${s.studyId}  ${tag}  ${s.input ? '<- ' + s.input : ''}"
+        echo "  ${s.studyId}  ${tag}${s.isPublic ? ' [public]' : ''}  ${s.input ? '<- ' + s.input : ''}"
         if (s.dataDir) {
             echo "      decoded data ${s.dataDir} (${s.csvCount ?: 0} CSV, ${s.decodedBytes ?: 0} bytes), mapping ${s.mapping}"
         }
@@ -177,6 +179,8 @@ def readManagedInputs(String uri) {
 // Probes every study's inputs in S3 in one shell call (probe-study-inputs.sh, PROBE_PARALLELISM at
 // once), records each study's SSTR input, decoded data folder (and its size) and mapping, and
 // returns the studies missing one as [[studyId, abv, reason]]. A single-study run fails instead.
+// A public study has no SSTR: its participant input is its single decoded data CSV, whose first
+// column holds its patient ids.
 def probeInputs(List studies, boolean single) {
     def dir = 'downstream-artifacts/study-probe'
     writeFile file: "${dir}/studies.txt", text: studies*.studyId.join('\n') + '\n'
@@ -211,7 +215,15 @@ def probeInputs(List studies, boolean single) {
         }
         def studyBase = "${dataRoot}/${s.studyId}"
         def reasons = []
-        if (!s.input) {
+        def csvNames = (p.csv_names ?: '').split('/').findAll { it } as List
+        if (s.isPublic && !s.input) {
+            if (csvNames.size() == 1) {
+                s.input = "${studyBase}/${decoded}/${csvNames[0]}"
+            } else {
+                reasons << "a public study needs exactly one decoded data CSV in ${studyBase}/${decoded}/ " +
+                           "(its participant input), found ${csvNames.size()}"
+            }
+        } else if (!s.input) {
             // Staged files keep NHLBI's own name (sstr_phs######.v#.txt, or phs######*telemetry_report.tsv), so the SSTR cannot be
             // derived from the study id alone: picked the way participants-migration does.
             def file = pickSstr(p.sstr_candidates.split('/') as List, s.studyId)
@@ -920,7 +932,14 @@ static String unmarkedHarmonizations(Map study) {
     return harmonizations().keySet().findAll { !(it in study.harmonizations) }.join(',')
 }
 
-// Rows of a managed inputs CSV as [studyId, abv, ready, processed, harmonizations], skipping rows
+// Whether a study id is valid: phs###### for a dbGaP study, and for a public study (Study Type public)
+// letters, digits, _ and -, starting with a letter or digit. The same rule as StudyIds.isValid.
+@NonCPS
+static boolean isValidStudyId(String studyId, boolean isPublic) {
+    return isPublic ? studyId ==~ /^[A-Za-z0-9][A-Za-z0-9_-]*$/ : studyId ==~ /^phs\d{6}$/
+}
+
+// Rows of a managed inputs CSV as [studyId, abv, genomic, isPublic, ready, processed, harmonizations], skipping rows
 // without a study id. harmonizations: the ids of harmonizations() whose column says Yes (a missing
 // column, or any other value, is no). Throws IllegalArgumentException on a header missing any of
 // `required` (naming what it found) or a ready/processed value that is not Yes/No.
@@ -947,6 +966,8 @@ static List<Map> parseManagedInputs(String text, List<String> required) {
         def genomic = header.contains('Data Type') ? isGenomic(col('Data Type')) : null
         def marked = harmonizations().findAll { id, h -> header.contains(h.column) && col(h.column).equalsIgnoreCase('yes') }
         rows << [studyId  : studyId, abv: col('Study Abbreviated Name'), genomic: genomic,
+                 // 'Study Type' is optional too: without it, no study is public.
+                 isPublic : col('Study Type').equalsIgnoreCase('public'),
                  ready    : parseYesNo(col('Data is ready to process'), 'Data is ready to process', studyId),
                  processed: parseYesNo(col('Data Processed'), 'Data Processed', studyId),
                  harmonizations: marked.keySet().toList()]

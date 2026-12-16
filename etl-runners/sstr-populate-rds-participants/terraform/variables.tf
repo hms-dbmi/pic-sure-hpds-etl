@@ -100,12 +100,20 @@ variable "name_suffix" {
 
 variable "study_id" {
   type        = string
-  description = "--study-id: the dbGaP study these rows belong to, format phs###### (6 digits)"
+  description = "--study-id: the dbGaP study these rows belong to, format phs###### (6 digits); a public study's id is letters, digits, _ and -"
 
+  # The phs###### rule for a dbGaP study is checked by the Jenkinsfile and the job, which know
+  # whether the study is public; a variable's validation cannot read another variable here.
   validation {
-    condition     = can(regex("^phs[0-9]{6}$", var.study_id))
-    error_message = "study_id must match phs###### (exactly 6 digits) -- the same rule SstrPopulateRdsParticipantsJob enforces."
+    condition     = can(regex("^[A-Za-z0-9][A-Za-z0-9_-]*$", var.study_id))
+    error_message = "study_id must be phs###### (exactly 6 digits), or for a public study letters, digits, _ and - only."
   }
+}
+
+variable "public" {
+  type        = bool
+  default     = false
+  description = "A public study (managed-inputs Study Type public): run public-populate-rds-participants, which indexes the first column of --input, instead of the SSTR load."
 }
 
 variable "input_uri" {
