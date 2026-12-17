@@ -101,8 +101,8 @@ pipeline {
                description: 'Jenkins job that runs etl-runners/split-allconcepts/Jenkinsfile')
         string(name: 'ALL_CONCEPTS_JOB', defaultValue: 'generate-global-all-concepts',
                description: 'Jenkins job that runs the generate-global-all-concepts runner')
-        string(name: 'ALL_CONCEPTS_OUTPUT', defaultValue: 's3://bdc-etl-data-d0d6191/avillach-73-bdcatalyst-etl/__migration__/global_allconcepts/',
-               description: 'Output location for global_AllConcepts.csv. Must be an s3:// URI.')
+        string(name: 'ALL_CONCEPTS_OUTPUT', defaultValue: '',
+               description: 'Output location for global_AllConcepts.csv (s3://). Blank: {DATA_ROOT}/_global/.')
         string(name: 'VCF_INDEXES_JOB', defaultValue: 'create-vcf-indexes',
                description: 'Jenkins job that runs the create-vcf-indexes runner')
         string(name: 'VCF_INDEXES_OUTPUT', defaultValue: 's3://bdc-etl-data-d0d6191/avillach-73-bdcatalyst-etl/__migration__/vcf_indexes/',
@@ -119,6 +119,8 @@ pipeline {
                description: 'S3 prefix to scan for {study_id}/allConcepts/c{code}/ folders to merge. Blank defaults to DATA_ROOT.')
         string(name: 'ALLCONCEPTS_MANIFEST_JOB', defaultValue: 'generate-allconcepts-manifest',
                description: 'Jenkins job that writes the versioned allConcepts_manifest.csv at DATA_ROOT')
+        string(name: 'HARMONIZED_PIPELINE_JOB', defaultValue: 'harmonized-etl-pipeline',
+               description: 'Jenkins job that runs Jenkinsfile.harmonized. The split drops every \\DCC Harmonized data set\\ path from the legacy allConcepts, so the migrated studies marked for a harmonization (DCC Harmonized = Yes) get its rows back in their own consent partitions, before the merge. Blank skips it: those partitions then have no harmonized rows.')
         string(name: 'DB_START_JOB', defaultValue: 'participant-db-start',
                description: 'Jenkins job that runs etl-runners/participant-db/Jenkinsfile.start')
         string(name: 'DB_BACKUP_JOB', defaultValue: 'participant-db-backup',
@@ -327,7 +329,7 @@ pipeline {
                     echo 'Generating global_AllConcepts.csv from migrated data...'
 
                     def conceptParams = [
-                        string(name: 'OUTPUT', value: params.ALL_CONCEPTS_OUTPUT),
+                        string(name: 'OUTPUT', value: orch().globalAllConceptsOutput()),
                         string(name: 'RUN_ID', value: "${env.BUILD_TAG}-all-concepts"),
                         string(name: 'JOB_TIMEOUT_SECONDS', value: params.GLOBAL_ALLCONCEPTS_TIMEOUT_SECONDS?.trim() ?: '10800'),
                         string(name: 'ENV',    value: params.ENV),
@@ -409,6 +411,32 @@ pipeline {
             }
         }
 
+        stage('Harmonized data sets') {
+            // The split drops every \DCC Harmonized data set\ path from the legacy allConcepts: the
+            // migrated studies managed inputs mark for a harmonization get its rows back here, in their
+            // own consent partitions, written from the harmonization's source by harmonized-etl-pipeline
+            // with their migrated consents. Before the merge, which publishes them; a failure stops the
+            // run with every MERGED file as it was. Same studies as the split: ready, not excluded,
+            // STUDY_FILTER and INCLUDE_PROCESSED applied.
+            when { expression { !params.PREFLIGHT_ONLY && params.HARMONIZED_PIPELINE_JOB?.trim() } }
+            steps {
+                script {
+                    if (!params.MANAGED_INPUTS?.trim()) {
+                        // Which studies are marked is only in managed inputs; the split dropped their paths anyway.
+                        unstable('MANAGED_INPUTS is blank, so no study can be matched to a harmonization: the ' +
+                                 'migrated studies are published without harmonized rows (the split dropped them).')
+                        return
+                    }
+                    def managedInputs = laterStageManagedInputs()
+                    def filter = (params.STUDY_FILTER ?: '').split(',').collect { it.trim() }.findAll { it } as Set
+                    def studies = orch().readManagedInputs(managedInputs).findAll {
+                        it.ready && (params.INCLUDE_PROCESSED || !it.processed) && (!filter || it.studyId in filter)
+                    }
+                    orch().runHarmonizedDataSets('migration', studies, managedInputs, ownRunnerImage())
+                }
+            }
+        }
+
         stage('Merge AllConcepts') {
             // No pre-flight mode of its own: skipped rather than provisioned under PREFLIGHT_ONLY.
             when { expression { !params.PREFLIGHT_ONLY } }
@@ -471,7 +499,7 @@ pipeline {
                         propagate: false,
                         parameters: [
                             string(name: 'INPUT', value: params.MERGE_ALLCONCEPTS_INPUT?.trim() ?: params.DATA_ROOT.trim()),
-                            string(name: 'GLOBAL_ALLCONCEPTS', value: params.ALL_CONCEPTS_OUTPUT.trim()),
+                            string(name: 'GLOBAL_ALLCONCEPTS', value: orch().globalAllConceptsOutput()),
                             string(name: 'MANAGED_INPUTS', value: params.MANAGED_INPUTS?.trim() ? laterStageManagedInputs() : ''),
                             string(name: 'RUN_ID', value: "${env.BUILD_TAG}-allconcepts-manifest"),
                             string(name: 'ENV',    value: params.ENV),
@@ -874,8 +902,8 @@ def runSplitAllConcepts() {
               'resolves inside the runner container and the split results are destroyed with the instance.')
     }
     def dataRoot = params.DATA_ROOT.trim().replaceAll('/+$', '')
-    if (!params.ALL_CONCEPTS_OUTPUT.trim().startsWith('s3://')) {
-        error("ALL_CONCEPTS_OUTPUT must be an s3:// URI, got '${params.ALL_CONCEPTS_OUTPUT}'. " +
+    if (!orch().globalAllConceptsOutput().startsWith('s3://')) {
+        error("ALL_CONCEPTS_OUTPUT must be an s3:// URI or blank, got '${params.ALL_CONCEPTS_OUTPUT}'. " +
               'A local path resolves inside the runner container and is destroyed with it.')
     }
     if (!params.VCF_INDEXES_OUTPUT.trim().startsWith('s3://')) {

@@ -49,11 +49,14 @@ MANAGED_INPUTS_COLUMNS = ['Study Abbreviated Name', 'Study Identifier', 'Data is
 def resolveStudies() {
     // Catch an unusable location before anything is provisioned: a local path resolves inside the
     // runner container and is destroyed with the instance.
-    for (p in ['ALL_CONCEPTS_OUTPUT', 'VCF_INDEXES_OUTPUT', 'DATA_ROOT', 'MANAGED_INPUTS']) {
+    for (p in ['VCF_INDEXES_OUTPUT', 'DATA_ROOT', 'MANAGED_INPUTS']) {
         if (!"${params[p] ?: ''}".trim().startsWith('s3://')) {
             error("${p} must be an s3:// URI, got '${params[p] ?: ''}'." +
                   (p == 'MANAGED_INPUTS' ? ' The study list comes from it, and every later stage reads it on its runner.' : ''))
         }
+    }
+    if (!globalAllConceptsOutput().startsWith('s3://')) {
+        error("ALL_CONCEPTS_OUTPUT must be an s3:// URI or blank, got '${params.ALL_CONCEPTS_OUTPUT}'.")
     }
     // Fail now on a bad value, not after the DB is up.
     studyConcurrency()
@@ -74,7 +77,8 @@ def resolveStudies() {
         def row = studies.find { it.studyId == sid }
         // An explicit reload: the ready/processed flags do not apply.
         selected = [[studyId: sid, abv: row?.abv ?: '', genomic: row?.genomic, processed: false,
-                     input: params.INPUT?.trim() ?: '']]
+                     // null when the study is not in managed inputs: its marks are unknown.
+                     harmonizations: row?.harmonizations, input: params.INPUT?.trim() ?: '']]
     } else {
         selected = studies.findAll { it.ready }
         if (selected.isEmpty()) {
@@ -138,7 +142,7 @@ def resolveStudies() {
     return [selected: selected, unprocessed: unprocessed, excluded: excluded]
 }
 
-// Every row of the managed inputs CSV at `uri` as [studyId, abv, ready, processed]. Fails on a
+// Every row of the managed inputs CSV at `uri` as [studyId, abv, ready, processed, harmonizations]. Fails on a
 // file it cannot read, a UTF-8 BOM, a header without the columns it needs, or a bad Yes/No value.
 def readManagedInputs(String uri) {
     // An env var, not GString interpolation, so the URI never becomes shell syntax.
@@ -310,6 +314,46 @@ PY
          "${effective}, which marks them not ready."
     env.LATER_STAGE_MANAGED_INPUTS = effective
     return effective
+}
+
+// -----------------------------------------------------------------------------
+// Harmonized data sets (both pipelines)
+// -----------------------------------------------------------------------------
+
+// For each harmonization (harmonizations()), rebuilds the harmonized rows of this run's studies marked
+// for it in managed inputs, in each study's own consent partitions, through harmonized-etl-pipeline
+// (Jenkinsfile.harmonized, called with CALLED_BY=pipeline: it loads the source and writes the files;
+// this pipeline's merge and manifest then publish them with the study's consents). Runs after
+// per-study allConcepts and before the merge. `studies` are maps with studyId and harmonizations (as
+// readManagedInputs returns them); a harmonization none of them is marked for is skipped. A failure
+// stops this pipeline before the merge, so no MERGED file mixes this run's consents with harmonized
+// rows written for the old ones. Artifacts land in downstream-artifacts/harmonized/<id>/.
+def runHarmonizedDataSets(String pipeline, List studies, String managedInputs, String imageTar) {
+    def ran = []
+    for (String id in harmonizations().keySet()) {
+        def targets = studies.findAll { (it.harmonizations ?: []).contains(id) }*.studyId.unique()
+        if (!targets) {
+            echo "No study in this run is marked '${harmonizations()[id].column} = Yes': nothing to harmonize for ${id}."
+            continue
+        }
+        echo "Harmonizing ${id} for ${targets.size()} study/studies: ${targets.join(', ')}"
+        // Tells the end-of-run report the stage was attempted, even if the child fails before its job's report.
+        writeFile file: "downstream-artifacts/harmonized/${id}/attempted.txt", text: targets.join('\n') + '\n'
+        runDownstream(params.HARMONIZED_PIPELINE_JOB, [
+            string(name: 'HARMONIZATION', value: id),
+            string(name: 'STUDY_IDS', value: targets.join(',')),
+            string(name: 'CALLED_BY', value: pipeline),
+            string(name: 'DATA_ROOT', value: params.DATA_ROOT.trim()),
+            string(name: 'MANAGED_INPUTS', value: managedInputs),
+            // Blank keeps the source already loaded (a newer release loaded standalone stays).
+            string(name: 'HARMONIZED_SOURCE_DUMP', value: ''),
+            string(name: 'PREBUILT_IMAGE_TAR', value: imageTar ?: ''),
+            string(name: 'ENV', value: params.ENV),
+        ], "downstream-artifacts/harmonized/${id}",
+           ': Merge AllConcepts was not run. Fix the cause and re-run the studies; their harmonized files are rebuilt in place.')
+        ran << id
+    }
+    return ran
 }
 
 // -----------------------------------------------------------------------------
@@ -851,9 +895,35 @@ static boolean isGenomic(String dataType) {
     return (dataType ?: '').split('/').any { it.trim().equalsIgnoreCase('G') }
 }
 
-// Rows of a managed inputs CSV as [studyId, abv, ready, processed], skipping rows without a study
-// id. Throws IllegalArgumentException on a header missing any of `required` (naming what it found)
-// or a ready/processed value that is not Yes/No.
+// The harmonizations a study can be marked for: the HarmonizationSource beans in the JAR, by id.
+//   column   the managed-inputs column marking a study part of it (Yes)
+//   dir      its folder under DATA_ROOT
+//   dump     its source dump in that folder, which harmonized-db-load loads
+// A new methodology is a new bean there and an entry here.
+@NonCPS
+static Map harmonizations() {
+    return [dcc: [column: 'DCC Harmonized', dir: 'dcc_harmonized', dump: 'DCC_harmonized_backup.sql']]
+}
+
+// Where global_AllConcepts.csv is written and read: ALL_CONCEPTS_OUTPUT, or {DATA_ROOT}/_global/ when
+// that is blank.
+def globalAllConceptsOutput() {
+    return params.ALL_CONCEPTS_OUTPUT?.trim() ?: "${params.DATA_ROOT.trim().replaceAll('/+$', '')}/_global/"
+}
+
+// The harmonizations a study (a map with harmonizations, as readManagedInputs returns it) is not marked
+// for, comma-separated: all-concepts-data-generator's REMOVE_HARMONIZATIONS. Blank when its marks are
+// unknown (not in managed inputs), so nothing is removed on a guess.
+@NonCPS
+static String unmarkedHarmonizations(Map study) {
+    if (study.harmonizations == null) return ''
+    return harmonizations().keySet().findAll { !(it in study.harmonizations) }.join(',')
+}
+
+// Rows of a managed inputs CSV as [studyId, abv, ready, processed, harmonizations], skipping rows
+// without a study id. harmonizations: the ids of harmonizations() whose column says Yes (a missing
+// column, or any other value, is no). Throws IllegalArgumentException on a header missing any of
+// `required` (naming what it found) or a ready/processed value that is not Yes/No.
 @NonCPS
 static List<Map> parseManagedInputs(String text, List<String> required) {
     List<String> header = null
@@ -875,9 +945,11 @@ static List<Map> parseManagedInputs(String text, List<String> required) {
         if (!studyId) continue
         // 'Data Type' is optional: without it, whether a study is genomic is unknown (null).
         def genomic = header.contains('Data Type') ? isGenomic(col('Data Type')) : null
+        def marked = harmonizations().findAll { id, h -> header.contains(h.column) && col(h.column).equalsIgnoreCase('yes') }
         rows << [studyId  : studyId, abv: col('Study Abbreviated Name'), genomic: genomic,
                  ready    : parseYesNo(col('Data is ready to process'), 'Data is ready to process', studyId),
-                 processed: parseYesNo(col('Data Processed'), 'Data Processed', studyId)]
+                 processed: parseYesNo(col('Data Processed'), 'Data Processed', studyId),
+                 harmonizations: marked.keySet().toList()]
     }
     if (header == null) {
         throw new IllegalArgumentException('the file is empty')
@@ -951,7 +1023,7 @@ static List largestFirst(List studies) {
 }
 
 // Picks a study's SSTR from the file names in its rawData folder, by the same rule as
-// ParticipantsMigrationJob.isSstrFileFor / sstrNamePreference: a .txt naming the study, starting
+// SstrFiles.pick (model/SstrFiles.java; change both together): a .txt naming the study, starting
 // sstr_ or bdc-ingestion-only__sstr_, or a {phs}*telemetry_report.tsv (case-insensitive). The
 // canonical sstr_{phs}.{v}.txt is preferred, then the telemetry report, then folder-flattened
 // copies. Null when there is none.

@@ -146,7 +146,12 @@ etl/
    │  ├─ GenerateAllConceptsManifestJob                permanent: verified allConcepts_manifest.csv
    │  └─ AllConceptsFolders                            versioned consent-folder scan, fingerprints
    ├─ genomic/CreateVCFIndexesJob                      permanent: vcfIndex.tsv + SampleIds.csv
-   ├─ harmonized/GenerateIdentityConsentMappingJob     permanent: DMC drop → identity/consent CSV
+   ├─ harmonized/
+   │  ├─ GenerateIdentityConsentMappingJob             permanent: DMC drop → identity/consent CSV
+   │  ├─ HarmonizedAllConceptsJob                      permanent: harmonized rows into each study's consent partitions
+   │  ├─ HarmonizedParityCheckJob                      standalone: harmonized rows vs the legacy completed file
+   │  ├─ HarmonizedImportJob                           standalone: a new DCC release → source SQL dump
+   │  └─ HarmonizationSource, DccHarmonization         the harmonization registry (DCC first)
    ├─ qa/
    │  ├─ QaConsentCountsJob                            permanent QA: DB/load consent counts vs dbGaP
    │  ├─ QaPipelineCountsJob                           permanent QA, end of both pipelines: DB and run counts vs dbGaP summaries
@@ -162,12 +167,14 @@ Everything Jenkins and AWS lives outside `src/`:
 ```
 Jenkinsfile                       permanent ETL orchestrator
 Jenkinsfile.migration             migration orchestrator (TEMPORARY)
+Jenkinsfile.harmonized            harmonized-etl-pipeline: harmonized data sets into the study partitions
 terraform-modules/etl-runner/     self-terminating EC2 runner module
 etl-runners/                      one dir per job: Jenkinsfile, Makefile, terraform/,
                                   preflight.sh, validate.sh  (+ shared Dockerfile,
                                   run-job.sh, common.mk, common/)
 etl-runners/participant-db/       the long-lived Postgres container on the Jenkins host:
-                                  Jenkinsfile.start/.backup, start and backup scripts
+                                  Jenkinsfile.start/.backup, start and backup scripts;
+                                  Jenkinsfile.harmonized-load (a harmonization's source into it)
 etl-runners/common/orchestrator.groovy  the permanent orchestrator's stage logic (loaded)
 etl-runners/pipeline-report/      the permanent pipeline's end-of-run report
 etl-runners/migration-report/     the migration pipeline's end-of-run report (TEMPORARY)
@@ -178,6 +185,7 @@ docs/JENKINS.md                   architecture, validation, AWS setup, runbook
 docs/PARTICIPANT_DB.md            participant database lifecycle, dumps, seeding
 docs/PERMANENT_PIPELINE.md        permanent pipeline stage by stage
 docs/MIGRATION_PIPELINE.md        migration pipeline stage by stage
+docs/HARMONIZED_PIPELINE.md       harmonized pipeline, the legacy jobs it replaces, new DCC releases
 docs/ADDING_A_JOB.md              adding a job and its runner
 ```
 

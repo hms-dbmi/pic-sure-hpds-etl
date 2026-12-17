@@ -69,11 +69,20 @@ they resolve to siblings inside the same folder.
 | `qa-pipeline-counts`                          | `etl-runners/qa-pipeline-counts/Jenkinsfile`                |
 | `all-concepts-data-generator`                 | `etl-runners/all-concepts-data-generator/Jenkinsfile`       |
 | `generate-identity-consent-mapping`           | `etl-runners/generate-identity-consent-mapping/Jenkinsfile` |
+| `harmonized-etl-pipeline`                     | `Jenkinsfile.harmonized`                                    |
+| `harmonized-db-load`                          | `etl-runners/participant-db/Jenkinsfile.harmonized-load`    |
+| `harmonized-all-concepts`                     | `etl-runners/harmonized-all-concepts/Jenkinsfile`           |
+| `harmonized-parity-check`                     | `etl-runners/harmonized-parity-check/Jenkinsfile`           |
+| `harmonized-import`                           | `etl-runners/harmonized-import/Jenkinsfile`                 |
 
 `all-concepts-data-generator` is triggered per unprocessed study by the permanent
 orchestrator's `Generate per-study AllConcepts` stage, and can also be run by hand.
 `generate-identity-consent-mapping` is standalone — no orchestrator triggers it; run it when a
 new DMC harmonization drop lands (ALS-12727).
+`harmonized-etl-pipeline` is called by both orchestrators' `Harmonized data sets` stage for the
+studies of their run marked `DCC Harmonized = Yes`, and runs `harmonized-db-load` and
+`harmonized-all-concepts`; run it standalone for a new harmonized source. `harmonized-parity-check`
+and `harmonized-import` are standalone. See [`HARMONIZED_PIPELINE.md`](HARMONIZED_PIPELINE.md).
 `qa-consent-counts` is standalone too: run it to check the participant DB's consent counts against
 dbGaP (see [below](#qa-consent-counts-standalone)). `qa-pipeline-counts` is the last step of both
 orchestrators (see [below](#qa-pipeline-counts-end-of-both-pipelines)), and can also be run by hand.
@@ -742,7 +751,8 @@ reload.
 
 A DB-backed runner job (`sstr-populate-rds-participants`, `participants-migration`,
 `split-allconcepts`, `generate-global-all-concepts`, `create-vcf-indexes`,
-`all-concepts-data-generator`, `qa-consent-counts`, `qa-pipeline-counts`) run on its own needs the
+`all-concepts-data-generator`, `qa-consent-counts`, `qa-pipeline-counts`, `harmonized-all-concepts`,
+`harmonized-parity-check`; and `harmonized-db-load`) run on its own needs the
 participant DB up: run `participant-db-start` first (it leaves the database up; run
 `participant-db-backup` afterwards to save the runner's writes; the QA jobs write nothing to it). Without it, `require-db.sh`
 fails the build before provisioning. For a manual single-study SSTR load, the per-study checks are
@@ -792,6 +802,9 @@ an environment may run.
 | `qa-consent-counts`                             | `true`  | `ETL_JOB_QA_CONSENT_COUNTS_ENABLED`                             |
 | `qa-pipeline-counts`                            | `true`  | `ETL_JOB_QA_PIPELINE_COUNTS_ENABLED`                            |
 | `generate-identity-consent-mapping`             | `true`  | `ETL_JOB_GENERATE_IDENTITY_CONSENT_MAPPING_ENABLED`             |
+| `harmonized-all-concepts`                       | `true`  | `ETL_JOB_HARMONIZED_ALL_CONCEPTS_ENABLED`                       |
+| `harmonized-parity-check`                       | `true`  | `ETL_JOB_HARMONIZED_PARITY_CHECK_ENABLED`                       |
+| `harmonized-import`                             | `true`  | `ETL_JOB_HARMONIZED_IMPORT_ENABLED`                             |
 | `participants-migration`                        | `true`  | `ETL_JOB_PARTICIPANTS_MIGRATION_ENABLED`                        |
 | `split-allconcepts`                             | `true`  | `ETL_JOB_SPLIT_ALLCONCEPTS_ENABLED`                             |
 
@@ -881,8 +894,9 @@ etl-runners/
 │  └─ probe-study-inputs.sh     parallel S3 probe of every study's inputs (Resolve studies)
 ├─ pipeline-report/             the permanent pipeline's end-of-run report (+ test/ fixture)
 ├─ participant-db/              SHARED: the long-lived Postgres 16 container on the Jenkins host
-│  ├─ Jenkinsfile.start  Jenkinsfile.backup  Makefile  participant-db.conf
+│  ├─ Jenkinsfile.start  Jenkinsfile.backup  Jenkinsfile.harmonized-load  Makefile  participant-db.conf
 │  ├─ lib.sh  start.sh  backup.sh   container, dump/restore, and start-decision logic
+│  ├─ harmonized-load.sh        a harmonization's source dump into schema harmonized_<id>
 │  └─ test/                     run-tests.sh + stub docker/aws
 ├─ participants-migration/            TEMPORARY
 ├─ split-allconcepts/                 TEMPORARY
@@ -896,7 +910,10 @@ etl-runners/
 ├─ qa-pipeline-counts/                PERMANENT QA, last in both orchestrators (reads the DB, caches dbGaP
 │                                     summaries under DATA_ROOT; collect-run-counts.py; + test/)
 ├─ all-concepts-data-generator/       PERMANENT (per study, from the permanent orchestrator)
-└─ generate-identity-consent-mapping/ PERMANENT, standalone (no DB)
+├─ generate-identity-consent-mapping/ PERMANENT, standalone (no DB)
+├─ harmonized-all-concepts/           PERMANENT, from harmonized-etl-pipeline (reads the DB)
+├─ harmonized-parity-check/           harmonized, standalone (reads the DB)
+└─ harmonized-import/                 harmonized, standalone for a new DCC release (no DB)
    each runner: Jenkinsfile  Makefile  preflight.sh  validate.sh  terraform/
 ```
 

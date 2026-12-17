@@ -19,6 +19,7 @@ import edu.harvard.hms.dbmi.avillach.hpds.etl.core.validation.ValidationIssue;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.core.validation.ValidationReport;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.jobs.migration.DbgapMultiFileReader.SubjectTable;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.jobs.participants.SstrPopulateRdsParticipantsJob;
+import edu.harvard.hms.dbmi.avillach.hpds.etl.model.SstrFiles;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.repository.ParticipantRepository;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.service.ManagedInputRow;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.service.ManagedInputsService;
@@ -587,12 +588,7 @@ public class ParticipantsMigrationJob extends AbstractJob<ParticipantsMigrationJ
         // S3 sync collapsed the source folder into the basename). Match all of them,
         // case-insensitively; when a study has several, prefer the canonical name -- it is the
         // freshest staging convention -- then the telemetry report. Several is routine, not an issue.
-        String sstrFileName = rawDataFiles.stream()
-                .filter(name -> isSstrFileFor(name, studyId))
-                .min(Comparator
-                        .comparing((String name) -> sstrNamePreference(name))
-                        .thenComparing(name -> name))
-                .orElse(null);
+        String sstrFileName = SstrFiles.pick(rawDataFiles, studyId).orElse(null);
 
         List<String> subjectMultis = newestFirst(rawDataFiles, n -> isSubjectMultiFileFor(n, studyId));
         List<String> sampleMultis = newestFirst(rawDataFiles, n -> isSampleMultiFileFor(n, studyId));
@@ -1108,33 +1104,6 @@ public class ParticipantsMigrationJob extends AbstractJob<ParticipantsMigrationJ
         }
     }
 
-    static boolean isSstrFileFor(String fileName, String studyId) {
-        String lower = fileName.toLowerCase(Locale.ROOT);
-        return (lower.endsWith(".txt")
-                && lower.contains(studyId.toLowerCase(Locale.ROOT))
-                && (lower.startsWith("sstr_") || lower.startsWith("bdc-ingestion-only__sstr_")))
-                || isTelemetryReportFor(fileName, studyId);
-    }
-
-    /** {@code {studyid}*telemetry_report.tsv}, case-insensitively: the SSTR under its alternative name. */
-    static boolean isTelemetryReportFor(String fileName, String studyId) {
-        return startsWithStudy(fileName, studyId) && fileName.toLowerCase(Locale.ROOT).endsWith("telemetry_report.tsv");
-    }
-
-    /** Which SSTR to use when a study has several: canonical (0), telemetry report (1), folder-flattened (2). */
-    static int sstrNamePreference(String fileName) {
-        if (isCanonicalSstrName(fileName)) {
-            return 0;
-        }
-        return fileName.toLowerCase(Locale.ROOT).endsWith("telemetry_report.tsv") ? 1 : 2;
-    }
-
-    /** The canonical NHLBI filename shape {@code sstr_{phs}.{v}.txt} — not a
-     * folder-flattened copy ({@code SSTR__sstr_*} lowercases to {@code sstr__…}). */
-    static boolean isCanonicalSstrName(String fileName) {
-        String lower = fileName.toLowerCase(Locale.ROOT);
-        return lower.startsWith("sstr_") && !lower.startsWith("sstr__");
-    }
 
     /** {@code rawData/{studyid}*Subject.MULTI.txt}, case-insensitively. */
     static boolean isSubjectMultiFileFor(String fileName, String studyId) {

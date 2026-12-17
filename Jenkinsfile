@@ -31,6 +31,11 @@
 // versioned), which Merge AllConcepts then reads. A generation failure halts the pipeline
 // before the merge, so a merged file never mixes this run's output with a missing study.
 //
+// Harmonized data sets: of those studies, the ones managed inputs mark for a harmonization
+// (DCC Harmonized = Yes) then get its rows rebuilt in their own consent partitions by
+// harmonized-etl-pipeline (Jenkinsfile.harmonized), from their consents as this run loaded them, so
+// the merge publishes them with the study's consents. Other studies' partitions are untouched.
+//
 // Trigger modes (both supported by this pipeline):
 //   STUDY_ID blank    sweep every study marked "Data is ready to process" = Yes in managed inputs.
 //                     A study whose inputs are missing is excluded (build UNSTABLE), not fatal.
@@ -97,8 +102,8 @@ pipeline {
                description: 'Validate every study\'s inputs and stop, without provisioning anything (the participant DB included)')
         string(name: 'ALL_CONCEPTS_JOB', defaultValue: 'generate-global-all-concepts',
                description: 'Jenkins job that runs the generate-global-all-concepts runner')
-        string(name: 'ALL_CONCEPTS_OUTPUT', defaultValue: 's3://bdc-etl-data-d0d6191/avillach-73-bdcatalyst-etl/global_allconcepts/',
-               description: 'Output location for global_AllConcepts.csv. Must be an s3:// URI: a local path resolves inside the runner container and is destroyed with it.')
+        string(name: 'ALL_CONCEPTS_OUTPUT', defaultValue: '',
+               description: 'Output location for global_AllConcepts.csv (s3://). Blank: {DATA_ROOT}/_global/. A local path resolves inside the runner container and is destroyed with it.')
         string(name: 'VCF_INDEXES_JOB', defaultValue: 'create-vcf-indexes',
                description: 'Jenkins job that runs the create-vcf-indexes runner')
         string(name: 'VCF_INDEXES_OUTPUT', defaultValue: 's3://bdc-etl-data-d0d6191/avillach-73-bdcatalyst-etl/vcf_indexes/',
@@ -127,6 +132,8 @@ pipeline {
                description: 'Jenkins job that runs the merge-allconcepts runner')
         string(name: 'ALLCONCEPTS_MANIFEST_JOB', defaultValue: 'generate-allconcepts-manifest',
                description: 'Jenkins job that writes the versioned allConcepts_manifest.csv at DATA_ROOT')
+        string(name: 'HARMONIZED_PIPELINE_JOB', defaultValue: 'harmonized-etl-pipeline',
+               description: 'Jenkins job that runs Jenkinsfile.harmonized: for the studies this run loads that managed inputs mark for a harmonization (DCC Harmonized = Yes), it rebuilds their harmonized rows in their own consent partitions before the merge. Blank skips it: their existing harmonized files are merged as they are.')
         string(name: 'DB_START_JOB', defaultValue: 'participant-db-start',
                description: 'Jenkins job that runs etl-runners/participant-db/Jenkinsfile.start')
         string(name: 'DB_BACKUP_JOB', defaultValue: 'participant-db-backup',
@@ -274,7 +281,7 @@ pipeline {
                             orch().ensureRunnerImage()
                             echo 'Generating global_AllConcepts.csv from populated database...'
                             orch().runDownstream(params.ALL_CONCEPTS_JOB, [
-                                string(name: 'OUTPUT', value: params.ALL_CONCEPTS_OUTPUT),
+                                string(name: 'OUTPUT', value: orch().globalAllConceptsOutput()),
                                 string(name: 'MANAGED_INPUTS', value: orch().laterStageManagedInputs()),
                                 string(name: 'RUN_ID', value: "${env.BUILD_TAG}-all-concepts"),
                                 string(name: 'JOB_TIMEOUT_SECONDS', value: params.GLOBAL_ALLCONCEPTS_TIMEOUT_SECONDS.trim()),
@@ -323,6 +330,8 @@ pipeline {
                                     string(name: 'MAPPING', value: s.mapping),
                                     string(name: 'OUTPUT', value: params.DATA_ROOT.trim()),
                                     booleanParam(name: 'SKIP_ANALYSIS', value: params.SKIP_ANALYSIS),
+                                    // Its files of a harmonization it is no longer marked for go; a marked one's stay.
+                                    string(name: 'REMOVE_HARMONIZATIONS', value: orch().unmarkedHarmonizations(s)),
                                     string(name: 'JOB_TIMEOUT_SECONDS', value: "${orch().generatorTimeoutSeconds(s.decodedBytes)}"),
                                     string(name: 'RUN_ID', value: "${env.BUILD_TAG}-allconcepts-${s.studyId}"),
                                     string(name: 'PREBUILT_IMAGE_TAR', value: orch().ownRunnerImage()),
@@ -337,6 +346,21 @@ pipeline {
                                     "Per-study allConcepts failed for: ${failed}. Merge AllConcepts was not run. Fix the " +
                                     'study and re-run it with STUDY_ID (its files are overwritten in place).'
                                 })
+                        }
+                    }
+                }
+
+                stage('Harmonized data sets') {
+                    // The studies this run loaded that managed inputs mark for a harmonization get its
+                    // rows rebuilt in their own consent partitions (harmonized-etl-pipeline), from their
+                    // consents as just loaded, so the merge below publishes them re-consented. Before the
+                    // merge: a failure here stops the run with every MERGED file as it was.
+                    when { expression { !UNPROCESSED_STUDIES.isEmpty() && !params.PREFLIGHT_ONLY && params.HARMONIZED_PIPELINE_JOB?.trim() } }
+                    steps {
+                        script {
+                            orch().ensureRunnerImage()
+                            orch().runHarmonizedDataSets('permanent', UNPROCESSED_STUDIES,
+                                orch().laterStageManagedInputs(), orch().ownRunnerImage())
                         }
                     }
                 }
@@ -379,7 +403,7 @@ pipeline {
                             orch().ensureRunnerImage()
                             orch().runDownstream(params.ALLCONCEPTS_MANIFEST_JOB, [
                                 string(name: 'INPUT', value: params.DATA_ROOT.trim()),
-                                string(name: 'GLOBAL_ALLCONCEPTS', value: params.ALL_CONCEPTS_OUTPUT.trim()),
+                                string(name: 'GLOBAL_ALLCONCEPTS', value: orch().globalAllConceptsOutput()),
                                 string(name: 'MANAGED_INPUTS', value: orch().laterStageManagedInputs()),
                                 string(name: 'RUN_ID', value: "${env.BUILD_TAG}-allconcepts-manifest"),
                                 string(name: 'PREBUILT_IMAGE_TAR', value: orch().ownRunnerImage()),

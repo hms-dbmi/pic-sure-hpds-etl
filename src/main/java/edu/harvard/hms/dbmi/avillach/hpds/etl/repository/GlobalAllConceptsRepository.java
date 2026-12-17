@@ -143,15 +143,30 @@ public class GlobalAllConceptsRepository {
             }
         }
 
+        /** How many participants are indexed: each gets one root {@code µ_studies_consentsµ} row. */
+        public long participantCount() {
+            try (Statement st = conn.createStatement();
+                 ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM (" + participants() + ") p")) {
+                rs.next();
+                return rs.getLong(1);
+            } catch (SQLException e) {
+                throw new InfrastructureException("Could not count participants: " + e.getMessage(), e);
+            }
+        }
+
         /**
          * Writes every row of {@code global_AllConcepts.csv}, each field quoted, and returns how many:
-         * per consent, {@code µ_consentsµ}, {@code µ_studies_consentsµstudyµ} and (when it has an
-         * abbreviation) {@code µ_studies_consentsµstudyµabbreviationµ}; then each identity row once.
+         * {@code µ_studies_consentsµ} once per participant; per consent, {@code µ_consentsµ},
+         * {@code µ_studies_consentsµstudyµ} and (when it has an abbreviation)
+         * {@code µ_studies_consentsµstudyµabbreviationµ}; then each identity row once.
          */
         public long copyConcepts(OutputStream out) throws IOException {
             String consents = " FROM consents c JOIN " + STUDIES + " s ON s.study_id = c.study_id";
-            String studyPath = literal(ConceptPaths.STUDIES_CONSENTS_PREFIX) + " || c.study_id || 'µ'";
+            String studyPath = literal(ConceptPaths.STUDIES_CONSENTS) + " || c.study_id || 'µ'";
             return copy("COPY ("
+                    + "SELECT hpds_id, " + literal(ConceptPaths.STUDIES_CONSENTS) + ", '', 'TRUE', '0' FROM ("
+                    + participants() + ") p"
+                    + " UNION ALL "
                     + "SELECT c.hpds_id, " + literal(ConceptPaths.CONSENTS) + ", '', "
                     + "       c.study_id || '.c' || c.consent_code, '0'" + consents
                     + " UNION ALL "
@@ -202,6 +217,12 @@ public class GlobalAllConceptsRepository {
             } catch (SQLException e) {
                 throw new InfrastructureException("Could not summarize " + concept + " rows: " + e.getMessage(), e);
             }
+        }
+
+        /** Every participant with a row in the file: a consent in a ready study, or an identity row. */
+        private static String participants() {
+            return "SELECT c.hpds_id FROM consents c JOIN " + STUDIES + " s ON s.study_id = c.study_id"
+                    + " UNION SELECT hpds_id FROM " + IDENTITIES;
         }
 
         private long copy(String sql, OutputStream out) throws IOException {

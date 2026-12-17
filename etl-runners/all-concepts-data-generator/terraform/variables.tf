@@ -117,6 +117,12 @@ variable "skip_analysis" {
   description = "--skip-analysis: skip data type re-analysis (true/false)"
 }
 
+variable "remove_harmonizations" {
+  type        = string
+  default     = ""
+  description = "--remove-harmonizations: harmonization ids the study is no longer marked for; their files are removed (blank: none)"
+}
+
 variable "image_tar" {
   type        = string
   default     = "hpds-etl-runner.tar.gz"

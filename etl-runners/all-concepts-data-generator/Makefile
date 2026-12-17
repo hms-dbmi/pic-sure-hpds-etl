@@ -7,6 +7,7 @@
 #   TF_VAR_mapping_uri   required  mapping CSV location
 #   TF_VAR_output_uri    required  s3:// output prefix on a versioned bucket
 #   TF_VAR_skip_analysis optional  skip data type re-analysis (default false)
+#   TF_VAR_remove_harmonizations optional  harmonization ids the study is no longer marked for
 #
 # Generate locally:
 #   export TF_VAR_run_id=local-1 TF_VAR_study_id=phs001412 \

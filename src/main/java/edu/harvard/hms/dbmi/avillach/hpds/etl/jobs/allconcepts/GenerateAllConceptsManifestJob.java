@@ -64,7 +64,7 @@ public class GenerateAllConceptsManifestJob extends AbstractJob<GenerateAllConce
     static final String MANIFEST_NAME = "allConcepts_manifest.csv";
     static final String HEADER = "partition,s3_uri,version_id,last_updated,md5";
     /** The {@code partition} of the global AllConcepts row. */
-    static final String GLOBAL_PARTITION = "global";
+    static final String GLOBAL_PARTITION = "_global";
 
     private final IoResolver io;
     private final AllConceptsFolders folders;

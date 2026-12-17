@@ -127,7 +127,7 @@ class MergeAndManifestS3IT extends AbstractIntegrationTest {
         HeadObjectResponse global = head("global_allconcepts/global_AllConcepts.csv");
         assertThat(get("allConcepts_manifest.csv")).isEqualTo(
                 "partition,s3_uri,version_id,last_updated,md5\n"
-                        + "global," + root() + "global_allconcepts/global_AllConcepts.csv," + global.versionId() + ","
+                        + "_global," + root() + "global_allconcepts/global_AllConcepts.csv," + global.versionId() + ","
                         + global.lastModified() + "," + md5("global\n") + "\n"
                         + "phs000001.c1," + root() + MERGED + "," + merged.versionId() + ","
                         + merged.lastModified() + "," + md5("a1\nb1\n") + "\n");
