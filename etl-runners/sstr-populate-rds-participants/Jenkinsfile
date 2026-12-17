@@ -20,8 +20,14 @@
 //   therefore safe and idempotent, which makes a truncated input file the real risk --
 //   EXPECTED_MIN_PARTICIPANTS exists to catch it.
 //
+// Public studies (PUBLIC=true, managed-inputs Study Type public)
+//   The runner runs public-populate-rds-participants instead: INPUT is the study's single decoded
+//   data CSV, each distinct id in its first column becomes a participant with source = the study id,
+//   every consent is 'public' (blank abbreviation), and with GENOMIC=true each participant gets a
+//   sample whose id is its subject id. STUDY_ID may then be any id of letters, digits, _ and -.
+//
 // Inputs
-//   --study-id     phs###### (params.STUDY_ID)
+//   --study-id     phs###### (params.STUDY_ID); for a public study, letters, digits, _ and -
 //   --input        the SSTR TSV, local or s3:// (params.INPUT)
 //   --batch-size   rows per batch insert (params.BATCH_SIZE)
 //   --genomic      true/false, the study has genomic data (params.GENOMIC; blank: unknown)
@@ -75,6 +81,8 @@ pipeline {
                description: 'REQUIRED. --input: the dbGaP SSTR subject/sample mapping TSV (local path or s3:// URI)')
         string(name: 'BATCH_SIZE', defaultValue: '1000',
                description: '--batch-size: rows per batch insert')
+        booleanParam(name: 'PUBLIC', defaultValue: false,
+               description: 'A public study (managed-inputs Study Type public): run public-populate-rds-participants on INPUT, a CSV whose first column holds the patient ids, instead of loading an SSTR. The orchestrator sets it.')
         string(name: 'GENOMIC', defaultValue: '',
                description: '--genomic: true when the study\'s managed-inputs Data Type includes G (P/G), false when it does not. A missing dbgap_sample_id column is a warning unless this is false. Blank: unknown, treated as genomic. The orchestrator sets it.')
         string(name: 'EXPECTED_CONSENT_CODES', defaultValue: '',
@@ -111,11 +119,15 @@ pipeline {
         TF_VAR_input_uri                 = "${params.INPUT.trim()}"
         TF_VAR_batch_size                = "${params.BATCH_SIZE.trim()}"
         TF_VAR_genomic                   = "${params.GENOMIC.trim()}"
+        TF_VAR_public                    = "${params.PUBLIC}"
         TF_VAR_instance_type             = "${params.INSTANCE_TYPE.trim()}"
 
         EXPECTED_CONSENT_CODES   = "${params.EXPECTED_CONSENT_CODES.trim()}"
         EXPECTED_MIN_PARTICIPANTS = "${params.EXPECTED_MIN_PARTICIPANTS.trim()}"
         GENOMIC                  = "${params.GENOMIC.trim()}"
+        PUBLIC                   = "${params.PUBLIC}"
+        // The job the runner runs, which names its report.
+        ETL_JOB_NAME             = "${params.PUBLIC ? 'public-populate-rds-participants' : 'sstr-populate-rds-participants'}"
 
         PIPELINE_TIMEOUT = "${params.JOB_TIMEOUT_SECONDS.trim()}"
     }
@@ -134,8 +146,10 @@ pipeline {
                     if (!(params.GENOMIC.trim() in ['', 'true', 'false'])) {
                         error("GENOMIC '${params.GENOMIC}' must be true, false, or blank.")
                     }
-                    if (!(params.STUDY_ID ==~ /^phs\d{6}$/)) {
-                        error("STUDY_ID '${params.STUDY_ID}' must match phs###### (exactly 6 digits) — the same rule the job enforces, failing with exit 2 if broken.")
+                    if (params.PUBLIC ? !(params.STUDY_ID ==~ /^[A-Za-z0-9][A-Za-z0-9_-]*$/) : !(params.STUDY_ID ==~ /^phs\d{6}$/)) {
+                        error("STUDY_ID '${params.STUDY_ID}' must match " +
+                              (params.PUBLIC ? 'letters, digits, _ and - (a public study)' : 'phs###### (exactly 6 digits)') +
+                              ' — the same rule the job enforces, failing with exit 2 if broken.')
                     }
 
                     // The run id becomes a filename and an S3 key, and carries the study so a
@@ -306,7 +320,7 @@ pipeline {
                 script {
                     // A job that stopped before writing its report (a timeout, a crash, the instance lost)
                     // leaves validate.sh nothing to check. Report the job's failure, not the missing file.
-                    String reportFile = "${RUNNER_DIR}/reports/sstr-populate-rds-participants-${env.EFFECTIVE_RUN_ID}.json"
+                    String reportFile = "${RUNNER_DIR}/reports/${env.ETL_JOB_NAME}-${env.EFFECTIVE_RUN_ID}.json"
                     if (env.JOB_EXIT_CODE != '0' && !fileExists(reportFile)) {
                         env.FAILURE_REASON = "${env.FAILURE_MEANING}; it stopped before writing its report, so there was nothing to validate"
                         error("Job failed: ${env.FAILURE_REASON}. The runner log above shows how far it got.")
@@ -371,7 +385,7 @@ pipeline {
             }
             echo "sstr-populate-rds-participants FAILED for ${params.STUDY_ID}: ${currentBuild.description}. On exit 3 the study was rolled back and RDS is unchanged — " +
                  "fix the file and re-run. Reports are archived on this build; the full runner log is in S3 " +
-                 "under etl-runner/logs/sstr-populate-rds-participants-${env.EFFECTIVE_RUN_ID}.log"
+                 "under etl-runner/logs/${env.ETL_JOB_NAME}-${env.EFFECTIVE_RUN_ID}.log"
         }
         unstable {
             echo "sstr-populate-rds-participants completed WITH WARNINGS for ${params.STUDY_ID}. " +

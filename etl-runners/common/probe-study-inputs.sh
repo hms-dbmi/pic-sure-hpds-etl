@@ -15,7 +15,7 @@
 # PROBE_PARALLELISM studies at a time with xargs -P, instead of 2-3 sequential calls per study
 # from Groovy. Writes <out.tsv> with a header and one row per study, in the input order:
 #
-#   study_id  sstr_candidates  csv_count  csv_bytes  mapping_found  probe_error
+#   study_id  sstr_candidates  csv_count  csv_bytes  mapping_found  probe_error  csv_names
 #
 #   sstr_candidates  every *.txt and *.tsv name in {study}/rawData/, '/'-separated (the
 #                    orchestrator picks the SSTR from them by the participants-migration rule)
@@ -23,6 +23,8 @@
 #   mapping_found    1 when the mapping object exists, else 0
 #   probe_error      empty, or why S3 could not be listed (credentials, throttling, a typo in
 #                    the bucket). The orchestrator fails on it: that is not a study's data problem.
+#   csv_names        the *.csv names directly in the decoded data folder, '/'-separated: a public
+#                    study's single CSV is also its participant input
 #
 # `aws s3 ls` exits 1 with nothing on stderr when a prefix simply holds no objects; that is "not
 # found", not an error. Anything on stderr with a non-zero exit is an error.
@@ -67,7 +69,7 @@ names() {
 }
 
 probe_study() {
-  local n="$1" sid base listing err sstr csvs count bytes mapping_uri mapping_name mapping_found=0 why=""
+  local n="$1" sid base listing err sstr csvs csv_names count bytes mapping_uri mapping_name mapping_found=0 why=""
   sid=$(sed -n "${n}p" "$STUDIES_FILE" | tr -d '\r[:space:]')
   base="$DATA_ROOT/$sid"
   err="$PROBES/$n.err"
@@ -81,6 +83,7 @@ probe_study() {
   if [ -z "$why" ] && listing=$(s3_ls "$base/$DECODED_DATA_DIR/" "$err"); then
     csvs=$(awk '$1 != "PRE" && NF >= 4 && tolower($NF) ~ /\.csv$/ { c++; b += $3 } END { printf "%d\t%.0f", c, b }' <<<"$listing")
     count="${csvs%%$'\t'*}"; bytes="${csvs##*$'\t'}"
+    csv_names=$(names <<<"$listing" | grep -iE '\.csv$' | paste -sd/ - || true)
   elif [ -z "$why" ]; then
     why="$DECODED_DATA_DIR/: $(head -c 300 "$err")"
   fi
@@ -99,7 +102,8 @@ probe_study() {
   why=$(printf '%s' "$why" | tr '\t\r\n' '   ')
   # Written whole, then renamed: a probe that dies midway leaves no row, which the merge below
   # reports as an incomplete probe instead of a study with no inputs.
-  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$sid" "${sstr:-}" "${count:-0}" "${bytes:-0}" "$mapping_found" "$why" \
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$sid" "${sstr:-}" "${count:-0}" "${bytes:-0}" "$mapping_found" "$why" \
+    "${csv_names:-}" \
     > "$PROBES/$n.tmp" && mv "$PROBES/$n.tmp" "$PROBES/$n"
 }
 export -f probe_study s3_ls names
@@ -112,7 +116,7 @@ if [ "$total" -gt 0 ]; then
 fi
 
 {
-  printf 'study_id\tsstr_candidates\tcsv_count\tcsv_bytes\tmapping_found\tprobe_error\n'
+  printf 'study_id\tsstr_candidates\tcsv_count\tcsv_bytes\tmapping_found\tprobe_error\tcsv_names\n'
   for ((n = 1; n <= total; n++)); do
     if [ ! -f "$PROBES/$n" ]; then
       echo "probe-study-inputs: study #$n ($(sed -n "${n}p" "$STUDIES_FILE")) was not probed" >&2

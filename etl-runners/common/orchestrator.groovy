@@ -24,8 +24,8 @@ MERGE_TIMEOUT_MAX_SECONDS     = 28800
 GENERATOR_TIMEOUT_MIN_SECONDS = 7200    // all-concepts-data-generator's own default
 GENERATOR_TIMEOUT_MAX_SECONDS = 12600   // all-concepts-data-generator: 4 h Jenkins timeout
 STUDY_CONCURRENCY_MAX         = 50
-// QA pipeline counts: two runner attempts of up to 7 h each (RETRY_ON_INFRA), plus provisioning.
-QA_TIMEOUT_HOURS              = 15
+// QA pipeline counts: two runner attempts of up to 1 h each (RETRY_ON_INFRA), plus provisioning.
+QA_TIMEOUT_HOURS              = 3
 // The end-of-run participant DB backup: the backup job's own 3 h timeout, plus provisioning.
 BACKUP_TIMEOUT_HOURS          = 4
 
@@ -76,7 +76,8 @@ def resolveStudies() {
         def sid = params.STUDY_ID.trim()
         def row = studies.find { it.studyId == sid }
         // An explicit reload: the ready/processed flags do not apply.
-        selected = [[studyId: sid, abv: row?.abv ?: '', genomic: row?.genomic, processed: false,
+        selected = [[studyId: sid, abv: row?.abv ?: '', genomic: row?.genomic, isPublic: row?.isPublic ?: false,
+                     processed: false,
                      // null when the study is not in managed inputs: its marks are unknown.
                      harmonizations: row?.harmonizations, input: params.INPUT?.trim() ?: '']]
     } else {
@@ -87,9 +88,10 @@ def resolveStudies() {
         }
     }
 
-    def bad = selected.findAll { !(it.studyId ==~ /^phs\d{6}$/) }
+    def bad = selected.findAll { !isValidStudyId(it.studyId, it.isPublic) }
     if (bad) {
-        error("Invalid study id(s) — must match phs###### (exactly 6 digits): ${bad*.studyId.join(', ')}")
+        error("Invalid study id(s) — must match phs###### (exactly 6 digits), or for a study whose Study Type " +
+              "is public, letters, digits, _ and - only: ${bad*.studyId.join(', ')}")
     }
     def dupes = duplicates(selected*.studyId)
     if (dupes) {
@@ -127,7 +129,7 @@ def resolveStudies() {
     def excludedIds = excluded*.studyId as Set
     for (s in selected) {
         def tag = s.processed ? '[processed]' : (s.studyId in excludedIds ? '[EXCLUDED]' : '[new]')
-        echo "  ${s.studyId}  ${tag}  ${s.input ? '<- ' + s.input : ''}"
+        echo "  ${s.studyId}  ${tag}${s.isPublic ? ' [public]' : ''}  ${s.input ? '<- ' + s.input : ''}"
         if (s.dataDir) {
             echo "      decoded data ${s.dataDir} (${s.csvCount ?: 0} CSV, ${s.decodedBytes ?: 0} bytes), mapping ${s.mapping}"
         }
@@ -177,6 +179,8 @@ def readManagedInputs(String uri) {
 // Probes every study's inputs in S3 in one shell call (probe-study-inputs.sh, PROBE_PARALLELISM at
 // once), records each study's SSTR input, decoded data folder (and its size) and mapping, and
 // returns the studies missing one as [[studyId, abv, reason]]. A single-study run fails instead.
+// A public study has no SSTR: its participant input is its single decoded data CSV, whose first
+// column holds its patient ids.
 def probeInputs(List studies, boolean single) {
     def dir = 'downstream-artifacts/study-probe'
     writeFile file: "${dir}/studies.txt", text: studies*.studyId.join('\n') + '\n'
@@ -211,7 +215,15 @@ def probeInputs(List studies, boolean single) {
         }
         def studyBase = "${dataRoot}/${s.studyId}"
         def reasons = []
-        if (!s.input) {
+        def csvNames = (p.csv_names ?: '').split('/').findAll { it } as List
+        if (s.isPublic && !s.input) {
+            if (csvNames.size() == 1) {
+                s.input = "${studyBase}/${decoded}/${csvNames[0]}"
+            } else {
+                reasons << "a public study needs exactly one decoded data CSV in ${studyBase}/${decoded}/ " +
+                           "(its participant input), found ${csvNames.size()}"
+            }
+        } else if (!s.input) {
             // Staged files keep NHLBI's own name (sstr_phs######.v#.txt, or phs######*telemetry_report.tsv), so the SSTR cannot be
             // derived from the study id alone: picked the way participants-migration does.
             def file = pickSstr(p.sstr_candidates.split('/') as List, s.studyId)
@@ -751,9 +763,9 @@ def writePipelineReport() {
 // failures (CONTINUE_ON_STUDY_FAILURE), run from post { always } after the backup, since declarative
 // skips every stage after a failed one. Every study marked ready in MANAGED_INPUTS -- excluded ones
 // and those this run did not process included, as a regression check -- compared with its dbGaP
-// summary (cached under DATA_ROOT; one missing there is fetched and cached when
-// QA_FETCH_MISSING_SUMMARIES, else the study fails QA), against the participant DB and this run's
-// per-consent counts (qaRunCounts). Read-only but for the cached summaries. writeReport writes the
+// summary (staged by hand under DATA_ROOT; dbGaP's API is not asked, so a study with no summary file
+// fails QA and is flagged for manual intervention), against the participant DB and this run's
+// per-consent counts (qaRunCounts). Read-only. writeReport writes the
 // pipeline's final report (writePipelineReport, or the migration's writeMigrationReport), which QA
 // reads for this run's counts; post writes it again with the final result. Findings, and QA not
 // finishing within QA_TIMEOUT_HOURS, make the build UNSTABLE, never FAILED; an abort is rethrown.
@@ -805,26 +817,9 @@ def runQaPipelineCounts(String job, String pipeline, Closure writeReport) {
         string(name: 'PIPELINE', value: pipeline),
         string(name: 'STUDY_FILTER', value: ''),
         string(name: 'CACHE_CONCURRENCY', value: '8'),
-        // Off unless the run asks: a study with no summary file then fails QA instead of asking dbGaP.
-        booleanParam(name: 'FETCH_MISSING_SUMMARIES', value: params.QA_FETCH_MISSING_SUMMARIES == true),
-        booleanParam(name: 'CACHE_SUMMARIES', value: true),
-        // One dbGaP request at a time, 2 s apart (widening while dbGaP is overloaded), 3 attempts
-        // each (60 s then 120 s apart), none started after 6 hours: an outage is waited out that
-        // long, then the studies still without a summary are UNVERIFIED and a later run fetches them.
-        // The runner gets 7 h (the deadline, the in-flight study's retries, and the DB and cache reads).
-        string(name: 'CONCURRENCY', value: '1'),
-        string(name: 'DBGAP_REQUEST_SPACING_SECONDS', value: '2'),
-        string(name: 'DBGAP_BASE_URL', value: 'https://www.ncbi.nlm.nih.gov/gap/sstr/api/v1/study'),
-        string(name: 'DBGAP_MAX_ATTEMPTS', value: '3'),
-        string(name: 'DBGAP_INITIAL_BACKOFF_SECONDS', value: '60'),
-        string(name: 'DBGAP_MAX_BACKOFF_SECONDS', value: '120'),
-        string(name: 'DBGAP_TIMEOUT_SECONDS', value: '60'),
-        string(name: 'DBGAP_GIVE_UP_AFTER', value: '20'),
-        string(name: 'DBGAP_UNREACHABLE_PAUSE_SECONDS', value: '120'),
-        string(name: 'DBGAP_DEADLINE_SECONDS', value: '21600'),
         string(name: 'RUN_ID', value: "${runTag()}-qa-pipeline-counts"),
         string(name: 'INSTANCE_TYPE', value: 't3.medium'),
-        string(name: 'JOB_TIMEOUT_SECONDS', value: '25200'),
+        string(name: 'JOB_TIMEOUT_SECONDS', value: '3600'),
         string(name: 'PREBUILT_IMAGE_TAR', value: ownRunnerImage()),
         booleanParam(name: 'SKIP_TESTS', value: true),
         booleanParam(name: 'RETRY_ON_INFRA', value: true),
@@ -840,21 +835,22 @@ def runQaPipelineCounts(String job, String pipeline, Closure writeReport) {
     }
     describeQa(job, downstream)
     if (downstream.result == 'UNSTABLE') {
-        unstable("${job} #${downstream.number}: consent counts disagree with dbGaP, or some studies have no summary " +
-                 'yet; downstream-artifacts/qa-pipeline-counts/**/qa-pipeline-report.md lists each')
+        unstable("${job} #${downstream.number}: consent counts disagree with dbGaP, or some studies need MANUAL " +
+                 'INTERVENTION (no summary file: stage one, then re-run QA); ' +
+                 'downstream-artifacts/qa-pipeline-counts/**/qa-pipeline-report.md lists each')
     } else if (downstream.result != 'SUCCESS') {
         unstable("${job} #${downstream.number} ended ${downstream.result}${failureDetail(downstream)}: the consent " +
-                 "counts were not checked against dbGaP. Run ${job} on its own (a dbGaP outage, exit 4, is retryable).")
+                 "counts were not checked against dbGaP. Run ${job} on its own (a DB or S3 outage, exit 4, is retryable).")
     }
 }
 
-// Adds QA's counts to the build description, e.g. "QA: 3 finding(s) (2 in this run), 41 unverified,
-// 5 without a summary", so a real mismatch stands out from a run's other warnings.
+// Adds QA's counts to the build description, e.g. "QA: 3 finding(s) (2 in this run), 5 need manual
+// intervention (no summary file)", so a real mismatch stands out from a run's other warnings.
 def describeQa(String job, downstream) {
     def counts = sh(returnStdout: true, script: '''
         f=$(find downstream-artifacts/qa-pipeline-counts -name 'qa-pipeline-counts-*.json' 2>/dev/null | head -1)
         [ -n "$f" ] || exit 0
-        jq -r '.metrics | "\\(.discrepancies // 0) finding(s) (\\(.discrepanciesInRun // 0) in this run), \\((.unverifiedStudies // []) | length) unverified, \\(.summariesMissing // 0) without a summary"' "$f" 2>/dev/null || true
+        jq -r '.metrics | "\\(.discrepancies // 0) finding(s) (\\(.discrepanciesInRun // 0) in this run), \\(.summariesMissing // 0) need manual intervention (no summary file)"' "$f" 2>/dev/null || true
     ''').trim()
     def qa = "QA: ${counts ?: "${job} #${downstream.number} ended ${downstream.result}, no report"}"
     currentBuild.description = currentBuild.description ? "${currentBuild.description}; ${qa}" : qa
@@ -920,7 +916,14 @@ static String unmarkedHarmonizations(Map study) {
     return harmonizations().keySet().findAll { !(it in study.harmonizations) }.join(',')
 }
 
-// Rows of a managed inputs CSV as [studyId, abv, ready, processed, harmonizations], skipping rows
+// Whether a study id is valid: phs###### for a dbGaP study, and for a public study (Study Type public)
+// letters, digits, _ and -, starting with a letter or digit. The same rule as StudyIds.isValid.
+@NonCPS
+static boolean isValidStudyId(String studyId, boolean isPublic) {
+    return isPublic ? studyId ==~ /^[A-Za-z0-9][A-Za-z0-9_-]*$/ : studyId ==~ /^phs\d{6}$/
+}
+
+// Rows of a managed inputs CSV as [studyId, abv, genomic, isPublic, ready, processed, harmonizations], skipping rows
 // without a study id. harmonizations: the ids of harmonizations() whose column says Yes (a missing
 // column, or any other value, is no). Throws IllegalArgumentException on a header missing any of
 // `required` (naming what it found) or a ready/processed value that is not Yes/No.
@@ -947,6 +950,8 @@ static List<Map> parseManagedInputs(String text, List<String> required) {
         def genomic = header.contains('Data Type') ? isGenomic(col('Data Type')) : null
         def marked = harmonizations().findAll { id, h -> header.contains(h.column) && col(h.column).equalsIgnoreCase('yes') }
         rows << [studyId  : studyId, abv: col('Study Abbreviated Name'), genomic: genomic,
+                 // 'Study Type' is optional too: without it, no study is public.
+                 isPublic : col('Study Type').equalsIgnoreCase('public'),
                  ready    : parseYesNo(col('Data is ready to process'), 'Data is ready to process', studyId),
                  processed: parseYesNo(col('Data Processed'), 'Data Processed', studyId),
                  harmonizations: marked.keySet().toList()]

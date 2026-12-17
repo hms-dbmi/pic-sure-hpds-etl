@@ -67,7 +67,7 @@ final class PipelineCountsReport {
         return s != Status.MATCH && s != Status.NOT_LOADED_BY_DESIGN && s != Status.SAME_AS_JOB;
     }
 
-    /** MATCH, DISCREPANCIES, UNVERIFIED, or the study-level finding. */
+    /** MATCH, DISCREPANCIES, or the study-level finding. */
     static String studyStatus(StudyResult r) {
         if (r.studyStatus() != null) {
             return r.studyStatus().name();
@@ -106,8 +106,8 @@ final class PipelineCountsReport {
         List<StudyResult> results = output.results();
         List<StudyResult> withDiscrepancies = results.stream().filter(r -> r.verified() && r.discrepancies() > 0).toList();
         List<StudyResult> studyLevel = results.stream()
-                .filter(r -> r.studyStatus() != null && r.studyStatus() != Status.UNVERIFIED).toList();
-        List<StudyResult> unverified = results.stream().filter(r -> r.studyStatus() == Status.UNVERIFIED).toList();
+                .filter(r -> r.studyStatus() != null && r.studyStatus() != Status.SUMMARY_MISSING).toList();
+        List<StudyResult> manual = results.stream().filter(r -> r.studyStatus() == Status.SUMMARY_MISSING).toList();
         long matching = results.stream().filter(r -> "MATCH".equals(studyStatus(r))).count();
         long inRun = results.stream().filter(r -> r.input().inRun()).count();
 
@@ -118,27 +118,23 @@ final class PipelineCountsReport {
                 .append(results.size()).append("), ").append(inRun).append(" of them processed by this run, ")
                 .append("compared with its dbGaP study summary, consent group by consent group.\n\n");
 
-        String result = withDiscrepancies.isEmpty() && studyLevel.isEmpty() && unverified.isEmpty()
+        String result = withDiscrepancies.isEmpty() && studyLevel.isEmpty() && manual.isEmpty()
                 ? "**Result: every count matches dbGaP.**"
                 : "**Result: " + (withDiscrepancies.size() + studyLevel.size()) + " study/studies need follow-up"
-                + (unverified.isEmpty() ? "" : ", " + unverified.size() + " could not be checked (no summary)") + ".**";
+                + (manual.isEmpty() ? "" : ", " + manual.size() + " need manual intervention (no summary file)") + ".**";
         md.append(result).append("\n\n");
         md.append("| Studies | |\n|---|---|\n")
                 .append("| Every count matches | ").append(matching).append(" |\n")
                 .append("| Count discrepancies | ").append(withDiscrepancies.size()).append(" |\n")
                 .append("| Version problems (no version, not in dbGaP, other version) | ").append(studyLevel.size()).append(" |\n")
-                .append("| Not checked: no summary (UNVERIFIED) | ").append(unverified.size()).append(" |\n")
+                .append("| Manual intervention: no summary file (SUMMARY_MISSING) | ").append(manual.size()).append(" |\n")
                 .append("| **Total** | **").append(results.size()).append("** |\n\n");
 
         long fromCache = results.stream().filter(r -> r.summarySource() == SummarySource.CACHE).count();
-        long fromApi = results.stream().filter(r -> r.summarySource() == SummarySource.API).count();
-        md.append("Summaries: ").append(fromCache).append(" cached, ").append(fromApi).append(" fetched from dbGaP (")
-                .append(output.uploaded().size()).append(" newly cached")
-                .append(output.uploadFailures().isEmpty() ? "" : ", " + output.uploadFailures().size() + " could not be cached")
-                .append("), ").append(unverified.size()).append(" unavailable.");
+        md.append("Summaries: ").append(fromCache).append(" read from staged files, ").append(manual.size())
+                .append(" missing (dbGaP's API is not asked).");
         if (!output.cacheErrors().isEmpty()) {
-            md.append(" ").append(output.cacheErrors().size()).append(" cached summary/summaries were unusable and were "
-                    + "asked of dbGaP instead.");
+            md.append(" ").append(output.cacheErrors().size()).append(" summary file(s) were unusable.");
         }
         md.append("\n\n");
         Set<String> sources = new LinkedHashSet<>();
@@ -173,11 +169,12 @@ final class PipelineCountsReport {
             }
             md.append('\n');
         }
-        if (!unverified.isEmpty()) {
-            md.append("## Not checked (no summary)\n\nNo summary is cached for these, and dbGaP gave no usable answer "
-                    + "in this run. A later run fetches them; nothing needs fixing in the data.\n\n"
-                    + "| Study | Version | Why |\n|---|---|---|\n");
-            for (StudyResult r : unverified) {
+        if (!manual.isEmpty()) {
+            md.append("## Manual intervention needed (no summary file)\n\nThese studies were not checked: they have no "
+                    + "usable dbGaP summary file, and dbGaP's API is not asked. Stage each one's summary where shown, "
+                    + "then re-run QA.\n\n"
+                    + "| Study | Version | What to do |\n|---|---|---|\n");
+            for (StudyResult r : manual) {
                 md.append("| ").append(label(r)).append(" | ").append(cell(version(r))).append(" | ")
                         .append(cell(r.studyNote())).append(" |\n");
             }

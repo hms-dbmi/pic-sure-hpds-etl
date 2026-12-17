@@ -11,6 +11,7 @@ Orchestrated by [`/Jenkinsfile`](../Jenkinsfile) (Jenkins job `hpds-etl-pipeline
 ## Table of Contents
 
 - [Pipeline DAG](#pipeline-dag)
+- [Public Studies](#public-studies)
 - [Trigger Modes](#trigger-modes)
 - [Pre-flight Only](#pre-flight-only)
 - [Stage 1: Build and Test](#stage-1-build-and-test)
@@ -115,6 +116,35 @@ per-job parameters, well under the 64 KB "Method too large" limit Declarative co
 Per-study allConcepts runs after VCF rather than straight after the SSTR load: it needs only
 the study's participants and consents, and placing it last means a generation failure stops
 just the merge, not the global AllConcepts and VCF outputs.
+
+---
+
+## Public Studies
+
+A study whose managed-inputs `Study Type` is `public` has no dbGaP consents and aligns to nothing
+else. Its id need not be `phs######` (letters, digits, `_` and `-`, no period). Throughout both pipelines:
+
+| What | Public study |
+|---|---|
+| `participants` | one row per patient id, `source` = the study id |
+| `consents` | one row per participant, `consent_code` = `public`, blank abbreviation |
+| `samples` | only when `Data Type` is `P/G`: sample id = subject id, `sample_source` = the study id |
+| allConcepts folder | `{study_id}/allConcepts/cpublic/` (the ordinary `c{code}` rule) |
+| Partition (manifest, VCF index) and `_consents` value | the study id alone, e.g. `ORCHID` |
+| `_studies_consents` | `\_studies_consents\{study_id}\`, no consent level below it |
+| VCF indexes | every sample, no `NWD` filter |
+| QA pipeline counts | not checked: dbGaP has no summary of it |
+
+From the participant DB on, the consent code `public` is what marks the study (`ConsentGroups`), so
+`split-allconcepts`, `all-concepts-data-generator`, `generate-global-all-concepts`, `create-vcf-indexes`
+and the manifest need no flag. They accept a non-`phs` id only when the study's consents are all `public`.
+
+In the permanent pipeline, a public study's data is a single CSV in its decoded data folder,
+whose first column holds the patient ids. Resolve studies takes that CSV as its participant input
+(the study is excluded unless there is exactly one), and Load SSTR participants runs the
+`sstr-populate-rds-participants` runner with `PUBLIC=true`, which runs
+`public-populate-rds-participants` on it instead of the SSTR load. The per-study allConcepts stage is
+unchanged: the same CSV and the concept mapping.
 
 ---
 
@@ -770,17 +800,16 @@ the report's `participants_written`, which count consented participants only. A 
 repeats its job's wrong count is `SAME_AS_JOB`, not a second finding. See
 [JENKINS.md](JENKINS.md#qa-pipeline-counts-end-of-both-pipelines).
 
-Summaries are read from `{DATA_ROOT}/{study_id}/qa/{study_id}_{version}_summary.json` (where QA
-caches those it fetches), else the same name or a `{study_id}*study_summary.json` for the study's
-version under `{study_id}/rawData/` (where they are staged). With `QA_FETCH_MISSING_SUMMARIES`
-(unchecked by default) the rest are fetched from the dbGaP SSTR API, gently (one at a time, paced
-and retried, none started after 6 hours), and cached under `qa/` at once; unchecked, each is
-`SUMMARY_MISSING`. Seed the cache once with a run (or a standalone `qa-pipeline-counts`) with it
-checked, so `SUMMARY_MISSING` then marks only new studies.
+Summaries are staged by hand as `{DATA_ROOT}/{study_id}/rawData/{study_id}_{version}_summary.json`
+or a `{study_id}*study_summary.json` for the study's version there (summaries earlier runs cached
+under `{study_id}/qa/` are read too). dbGaP's API is never asked: a study with no usable summary
+file is `SUMMARY_MISSING` and flagged for **manual intervention** (the console, the report's
+`manualIntervention` metric and `qa-pipeline-report.md` name the file to stage). Stage it, then
+re-run `qa-pipeline-counts` on its own.
 
 Any discrepancy, or a study without a summary, makes the build **UNSTABLE**; so does QA failing to
 run (never FAILED: the ETL itself succeeded). The counts go in the build description, e.g.
-`QA: 3 finding(s) (2 in this run), 41 unverified, 5 without a summary`, so a real mismatch stands
+`QA: 3 finding(s) (2 in this run), 5 need manual intervention (no summary file)`, so a real mismatch stands
 out from routine warnings. The readable `qa-pipeline-report.md` and its CSVs are
 in `downstream-artifacts/qa-pipeline-counts/` and under
 `s3://<DATA_ROOT bucket>/etl-runner/reports/permanent-pipeline/<build-tag>/qa-pipeline-counts/`.

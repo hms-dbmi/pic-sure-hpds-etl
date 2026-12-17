@@ -9,6 +9,7 @@ import edu.harvard.hms.dbmi.avillach.hpds.etl.core.job.JobExecutor;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.core.job.JobResult;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.core.report.ReportWriter;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.model.Consent;
+import edu.harvard.hms.dbmi.avillach.hpds.etl.model.ConsentGroups;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.model.Sample;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.repository.ConsentRepository;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.repository.SampleRepository;
@@ -118,6 +119,29 @@ class CreateVCFIndexesJobTest {
         int csvIdx = uris.indexOf(outputPath + "phs000123.c1_SampleIds.csv");
         String csvContent = new String(contentCaptor.getAllValues().get(csvIdx), StandardCharsets.UTF_8);
         assertThat(csvContent).contains(id1 + ",TST,NWD100001");
+    }
+
+    @Test
+    void indexes_every_sample_of_a_public_study_under_its_study_id() {
+        long id1 = 1L;
+        String studyId = "ORCHID";
+        when(managedInputsService.read()).thenReturn(List.of(genomicStudy("ORCH", studyId)));
+        when(consentRepository.findByStudyId(studyId)).thenReturn(List.of(
+                new Consent(id1, studyId, ConsentGroups.PUBLIC_CONSENT_CODE, "")));
+        // A public study's sample ids are its subject ids: no NWD prefix.
+        when(sampleRepository.findByStudyId(studyId)).thenReturn(List.of(new Sample(id1, studyId, "P1", studyId)));
+
+        String outputPath = tempDir.resolve("output").toString() + "/";
+        JobResult result = executor.run(job, Map.of("output", outputPath), "test-public");
+
+        assertThat(result.getExitCode()).isEqualTo(ExitCode.SUCCESS);
+        ArgumentCaptor<String> uriCaptor = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<byte[]> contentCaptor = ArgumentCaptor.forClass(byte[].class);
+        verify(ioResolver, org.mockito.Mockito.atLeast(2)).writeOutput(uriCaptor.capture(), contentCaptor.capture());
+        assertThat(uriCaptor.getAllValues()).containsExactly(
+                outputPath + "ORCHID_vcfIndex.tsv", outputPath + "ORCHID_SampleIds.csv");
+        assertThat(new String(contentCaptor.getAllValues().get(0), StandardCharsets.UTF_8)).startsWith("ORCHID\n");
+        assertThat(new String(contentCaptor.getAllValues().get(1), StandardCharsets.UTF_8)).contains(id1 + ",ORCH,P1");
     }
 
     @Test

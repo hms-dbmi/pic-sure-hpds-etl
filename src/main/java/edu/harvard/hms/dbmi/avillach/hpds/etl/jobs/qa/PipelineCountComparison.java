@@ -86,13 +86,12 @@ final class PipelineCountComparison {
         DBGAP_COUNT_MISSING(true, false),
         /** The managed inputs give the study no usable Version, so it has no summary. */
         NO_VERSION(true, true),
-        /** dbGaP has no such study version. */
-        VERSION_NOT_FOUND(true, true),
         /** The summary is for another accession or version than the one requested. */
         VERSION_MISMATCH(true, true),
-        /** No summary: none cached, and dbGaP gave no usable answer in this run. */
-        UNVERIFIED(false, true),
-        /** No usable summary file, and fetching missing summaries from dbGaP is off: the study fails QA. */
+        /**
+         * No usable summary file: the study fails QA until one is staged by hand (dbGaP's API is not
+         * asked).
+         */
         SUMMARY_MISSING(true, true);
 
         private final boolean discrepancy;
@@ -103,7 +102,7 @@ final class PipelineCountComparison {
             this.studyLevel = studyLevel;
         }
 
-        /** A finding to follow up; MATCH, NOT_LOADED_BY_DESIGN, SAME_AS_JOB and UNVERIFIED are not. */
+        /** A finding to follow up; MATCH, NOT_LOADED_BY_DESIGN and SAME_AS_JOB are not. */
         boolean discrepancy() {
             return discrepancy;
         }
@@ -114,7 +113,7 @@ final class PipelineCountComparison {
     }
 
     /** Where a study's summary came from. */
-    enum SummarySource { CACHE, API, NONE }
+    enum SummarySource { CACHE, NONE }
 
     /**
      * One study's counts.

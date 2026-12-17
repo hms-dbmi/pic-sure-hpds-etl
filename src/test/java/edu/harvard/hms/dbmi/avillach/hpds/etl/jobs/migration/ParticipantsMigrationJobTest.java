@@ -11,8 +11,10 @@ import edu.harvard.hms.dbmi.avillach.hpds.etl.core.validation.Severity;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.core.job.JobExecutor;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.core.job.JobResult;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.core.report.ReportWriter;
+import edu.harvard.hms.dbmi.avillach.hpds.etl.jobs.participants.PublicPopulateRdsParticipantsJob;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.jobs.participants.SstrPopulateRdsParticipantsJob;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.model.Consent;
+import edu.harvard.hms.dbmi.avillach.hpds.etl.model.ConsentGroups;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.model.Sample;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.service.ManagedInputRow;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.service.ManagedInputsService;
@@ -109,6 +111,8 @@ class ParticipantsMigrationJobTest {
                 new SstrPopulateRdsParticipantsJob(io, reader, store.participants, store.consents, store.samples,
                         txManager),
                 new MultiPopulateRdsParticipantsJob(io, reader, store.participants, store.consents, store.samples,
+                        txManager),
+                new PublicPopulateRdsParticipantsJob(io, reader, store.participants, store.consents, store.samples,
                         txManager),
                 executor);
     }
@@ -227,6 +231,62 @@ class ParticipantsMigrationJobTest {
     }
 
     // ---- framework-level failures --------------------------------------------
+
+    @Test
+    void migrates_a_public_study_from_its_patient_mapping_alone() {
+        String managed = tempFile("managed_inputs.csv",
+                "Study Abbreviated Name,Study Identifier,Data is ready to process,Study Type,Data Type\n"
+                        + "ORCH,ORCHID_1,Yes,Public,P\n");
+        String folder = baseUri(Map.of(
+                // No rawData at all: a public study has no SSTR or MULTI files.
+                "ORCHID_1/legacy/data/ORCH_PatientMapping.v2.csv", "P1,ORCH,11\nP2,ORCH,12\nP2,ORCH,13\n"));
+
+        JobResult result = executor.run(newJob(managed), Map.of("data-folder", folder), "unit-public");
+
+        assertThat(result.getExitCode()).isEqualTo(ExitCode.SUCCESS);
+        assertThat(result.getMetrics().get("publicStudyIds")).isEqualTo(List.of("ORCHID_1"));
+        // The study is its participants' alignment source, and their one consent is 'public'.
+        long p1 = store.hpdsId("ORCHID_1", "P1");
+        long p2 = store.hpdsId("ORCHID_1", "P2");
+        assertThat(store.consentsFor("ORCHID_1")).containsExactlyInAnyOrder(
+                new Consent(p1, "ORCHID_1", ConsentGroups.PUBLIC_CONSENT_CODE, ""),
+                new Consent(p2, "ORCHID_1", ConsentGroups.PUBLIC_CONSENT_CODE, ""));
+        assertThat(store.sampleRows).isEmpty();
+        assertThat(report("ORCHID_1_hpds_id_mapping.csv")).isEqualTo("old_hpds_id,new_hpds_id,common_dbgap_id\n"
+                + "11," + p1 + ",P1\n12," + p2 + ",P2\n13," + p2 + ",P2\n");
+        assertThat(sourcesRow("ORCHID_1")).containsEntry("outcome", "success").containsEntry("source", "public")
+                .containsEntry("mapping_rows", "3");
+        assertThat(report(ParticipantsMigrationJob.CONSENT_COUNTS_REPORT))
+                .contains("ORCHID_1,ORCH,success,public,public,2");
+    }
+
+    @Test
+    void a_genomic_public_study_gets_its_subject_ids_as_sample_ids() {
+        String managed = tempFile("managed_inputs.csv",
+                "Study Abbreviated Name,Study Identifier,Data is ready to process,Study Type,Data Type\n"
+                        + "ORCH,ORCHID_1,Yes,public,P/G\n");
+        String folder = baseUri(Map.of("ORCHID_1/legacy/data/ORCH_PatientMapping.v2.csv", "P1,ORCH,11\n"));
+
+        JobResult result = executor.run(newJob(managed), Map.of("data-folder", folder), "unit-public-genomic");
+
+        assertThat(result.getExitCode()).isEqualTo(ExitCode.SUCCESS);
+        assertThat(store.sampleRows).containsExactly(
+                new Sample(store.hpdsId("ORCHID_1", "P1"), "ORCHID_1", "P1", "ORCHID_1"));
+    }
+
+    @Test
+    void a_public_study_with_an_unsafe_id_fails() {
+        String managed = tempFile("managed_inputs.csv",
+                "Study Abbreviated Name,Study Identifier,Data is ready to process,Study Type\n"
+                        + "ORCH,ORCH.v1,Yes,public\n");
+        String folder = baseUri(Map.of("ORCH.v1/legacy/data/ORCH_PatientMapping.v2.csv", "P1,ORCH,11\n"));
+
+        JobResult result = executor.run(newJob(managed), Map.of("data-folder", folder), "unit-public-bad-id");
+
+        assertThat(result.isSuccess()).isFalse();
+        assertThat(sourcesRow("ORCH.v1")).containsEntry("outcome", "failed");
+        assertThat(store.consentRows).isEmpty();
+    }
 
     @Test
     void fails_with_config_error_when_managed_inputs_file_is_missing() {

@@ -25,7 +25,8 @@ module "etl_runner" {
   iam_instance_profile_name = var.iam_instance_profile_name
   root_volume_size          = var.root_volume_size
 
-  job_name  = "sstr-populate-rds-participants"
+  # A public study (Study Type public) is indexed from its own patient ids, not an SSTR.
+  job_name  = var.public ? "public-populate-rds-participants" : "sstr-populate-rds-participants"
   run_id    = var.run_id
   image_tar = var.image_tar
   java_opts = var.java_opts
@@ -35,7 +36,8 @@ module "etl_runner" {
   environment         = var.environment
 
   # Keys use underscores; the runner converts them to --input, --study-id, --batch-size, --genomic.
-  # Names must match SstrPopulateRdsParticipantsJob.expectations().
+  # Names must match SstrPopulateRdsParticipantsJob.expectations() and
+  # PublicPopulateRdsParticipantsJob.expectations().
   job_params = merge({
     input      = var.input_uri
     study_id   = var.study_id

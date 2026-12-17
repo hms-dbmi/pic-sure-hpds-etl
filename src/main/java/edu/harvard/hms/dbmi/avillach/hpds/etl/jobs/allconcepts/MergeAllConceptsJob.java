@@ -12,6 +12,7 @@ import edu.harvard.hms.dbmi.avillach.hpds.etl.core.validation.ValidationIssue;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.core.validation.ValidationReport;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.jobs.allconcepts.AllConceptsFolders.ConsentFolder;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.jobs.allconcepts.AllConceptsFolders.FileVersion;
+import edu.harvard.hms.dbmi.avillach.hpds.etl.model.StudyIds;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.service.ManagedInputRow;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.service.ManagedInputsService;
 import org.slf4j.MDC;
@@ -45,7 +46,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
-import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * PERMANENT. Keeps one {@code {study_id}_c{code}_allConcepts_MERGED.csv} per consent folder
@@ -96,7 +97,6 @@ public class MergeAllConceptsJob extends AbstractJob<MergeAllConceptsJob.Output>
     static final int MAX_PARALLELISM = 16;
     /** Every folder's outcome, written to the reports dir as {@code <job>-<runId>-folders.json} when a run fails. */
     static final String FOLDERS_REPORT_SUFFIX = "-folders.json";
-    private static final Pattern STUDY_ID_PATTERN = Pattern.compile("phs\\d{6}");
 
     private final IoResolver io;
     private final S3Client s3;
@@ -144,13 +144,16 @@ public class MergeAllConceptsJob extends AbstractJob<MergeAllConceptsJob.Output>
             report.error("S3_REQUIRED", "input must be an s3:// URI for versioning support", "--input");
         }
         ctx.get("study-ids").filter(raw -> !raw.isBlank()).ifPresent(raw -> {
+            Set<String> publicIds = null;
             for (String part : raw.split(",", -1)) {
                 String id = part.trim();
                 if (id.isEmpty()) {
                     report.error("BAD_STUDY_ID", "study-ids has an empty entry: '" + raw + "'", "--study-ids");
-                } else if (!STUDY_ID_PATTERN.matcher(id).matches()) {
-                    report.error("BAD_STUDY_ID", "study id must be phs###### (6 digits), got: '" + id + "'",
-                            "--study-ids");
+                } else if (!StudyIds.isValid(id, false)
+                        && !(StudyIds.isValid(id, true) && (publicIds = publicIds(publicIds)).contains(id))) {
+                    report.error("BAD_STUDY_ID", "study id must be " + StudyIds.describe(false)
+                            + ", or for a study managed inputs mark public " + StudyIds.describe(true)
+                            + ", got: '" + id + "'", "--study-ids");
                 }
             }
         });
@@ -165,6 +168,12 @@ public class MergeAllConceptsJob extends AbstractJob<MergeAllConceptsJob.Output>
                 report.error("BAD_PARALLELISM", "parallelism must be an integer, got: " + p, "--parallelism");
             }
         });
+    }
+
+    /** The studies managed inputs mark public, whose ids need not be phs######; read once, when first needed. */
+    private Set<String> publicIds(Set<String> known) {
+        return known != null ? known : managedInputsService.read().stream()
+                .filter(ManagedInputRow::isPublic).map(ManagedInputRow::studyId).collect(Collectors.toSet());
     }
 
     @Override

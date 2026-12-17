@@ -177,7 +177,10 @@ expect() {
 expect phs000001 'sstr_phs000001.v1.txt/BDC-ingestion-only__sstr_phs000001.v1.txt/phs000001_telemetry_report.tsv|2|3000|1|'
 expect phs000002 '|0|0|0|'
 expect phs000003 '|0|0|0|ERR'
-[ "$(head -1 "$TMP/probe.tsv")" = $'study_id\tsstr_candidates\tcsv_count\tcsv_bytes\tmapping_found\tprobe_error' ] \
+csv_names=$(awk -F'\t' '$1 == "phs000001" { print $7 }' "$TMP/probe.tsv")
+[ "$csv_names" = "a.csv/b with space.CSV" ] && pass "csv_names lists the decoded CSVs" \
+  || fail "csv_names: want 'a.csv/b with space.CSV', got '$csv_names'"
+[ "$(head -1 "$TMP/probe.tsv")" = $'study_id\tsstr_candidates\tcsv_count\tcsv_bytes\tmapping_found\tprobe_error\tcsv_names' ] \
   && pass "header" || fail "header: $(head -1 "$TMP/probe.tsv")"
 [ "$(cut -f1 "$TMP/probe.tsv" | tail -n +2 | paste -sd, -)" = "phs000001,phs000002,phs000003" ] \
   && pass "rows keep the input order" || fail "rows out of order"

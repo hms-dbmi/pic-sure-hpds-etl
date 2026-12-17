@@ -23,6 +23,7 @@ derived artifacts from newly migrated data.
 ## Table of Contents
 
 - [Pipeline DAG](#pipeline-dag)
+- [Public Studies](#public-studies)
 - [S3 Layout](#s3-layout)
 - [Pre-flight Only](#pre-flight-only)
 - [Stage 1: Build and Test](#stage-1-build-and-test)
@@ -126,6 +127,35 @@ in-process `PipelineRunner` defined in `application.yml`.
 
 ---
 
+## Public Studies
+
+A study whose managed-inputs `Study Type` is `public` has no dbGaP consents and aligns to nothing
+else. Its id need not be `phs######` (letters, digits, `_` and `-`, no period). Throughout both pipelines:
+
+| What | Public study |
+|---|---|
+| `participants` | one row per patient id, `source` = the study id |
+| `consents` | one row per participant, `consent_code` = `public`, blank abbreviation |
+| `samples` | only when `Data Type` is `P/G`: sample id = subject id, `sample_source` = the study id |
+| allConcepts folder | `{study_id}/allConcepts/cpublic/` (the ordinary `c{code}` rule) |
+| Partition (manifest, VCF index) and `_consents` value | the study id alone, e.g. `ORCHID` |
+| `_studies_consents` | `\_studies_consents\{study_id}\`, no consent level below it |
+| VCF indexes | every sample, no `NWD` filter |
+| QA pipeline counts | not checked: dbGaP has no summary of it |
+
+From the participant DB on, the consent code `public` is what marks the study (`ConsentGroups`), so
+`split-allconcepts`, `all-concepts-data-generator`, `generate-global-all-concepts`, `create-vcf-indexes`
+and the manifest need no flag. They accept a non-`phs` id only when the study's consents are all `public`.
+
+In the migration, a public study needs only its patient mapping
+(`legacy/data/{ABV}_PatientMapping.v2.csv`) and legacy allConcepts in the usual places: no SSTR or
+MULTI. `participants-migration` runs `public-populate-rds-participants` on the patient mapping's ids,
+then maps each row's legacy HPDS id to the id its own patient id got (`source` = `public` in the
+reports, metric `publicStudyIds`; a failed load is `PUBLIC_LOAD_FAILED`). The split keeps every row
+whose first node is not a global (`_…`) and names no other study's accession.
+
+---
+
 ## S3 Layout
 
 Everything per-study lives in one folder per study id under `DATA_ROOT` (currently
@@ -136,7 +166,7 @@ prefix itself):
 {DATA_ROOT}/
 └── {study_id}/
     ├── legacy/
-    │   ├── allConcepts/{study_id}_allConcepts_new_search_with_data_analyzer.csv   split input
+    │   ├── allConcepts/{study_id,,}_allConcepts_new_search_with_data_analyzer.csv   split input (study id lowercased)
     │   └── data/{ABV}_PatientMapping.v2.csv                   participants-migration input
     ├── rawData/sstr_{study_id}.{v}.txt                        SSTR (preferred source; or
     │                                                          {study_id}*telemetry_report.tsv)
@@ -464,7 +494,7 @@ had warnings.
 
 | File | Source | Description |
 |------|--------|-------------|
-| Legacy allConcepts CSV | `{DATA_ROOT}/{study_id}/legacy/allConcepts/{study_id}_allConcepts_new_search_with_data_analyzer.csv` | The study's unified allConcepts file |
+| Legacy allConcepts CSV | `{DATA_ROOT}/{study_id}/legacy/allConcepts/{study_id,,}_allConcepts_new_search_with_data_analyzer.csv` | The study's unified allConcepts file. The file name has the study id in lowercase (`open_access-1000Genomes` → `open_access-1000genomes_allConcepts_...`) |
 | `{studyid}_hpds_id_mapping.csv` | `{DATA_ROOT}/{study_id}/mappings/<build-tag>/` | Maps legacy ids to new HPDS ids |
 | `consents` table | Participant database | Consent assignments for the study |
 
@@ -645,15 +675,16 @@ which counts consented participants only. A migration-report count that repeats 
 count is `SAME_AS_JOB`, not a second finding. See
 [JENKINS.md](JENKINS.md#qa-pipeline-counts-end-of-both-pipelines).
 
-Summaries are read from `{DATA_ROOT}/{study_id}/qa/{study_id}_{version}_summary.json` (where QA
-caches those it fetches), else the same name or a `{study_id}*study_summary.json` for the study's
-version under `{study_id}/rawData/` (where they are staged); only the rest are fetched from the
-dbGaP SSTR API, gently (one at a time, paced and retried, none started after 6 hours), and cached
-under `qa/` at once. A study still without one is `UNVERIFIED` and is fetched by a later run.
+Summaries are staged by hand as `{DATA_ROOT}/{study_id}/rawData/{study_id}_{version}_summary.json`
+or a `{study_id}*study_summary.json` for the study's version there (summaries earlier runs cached
+under `{study_id}/qa/` are read too). dbGaP's API is never asked: a study with no usable summary
+file is `SUMMARY_MISSING` and flagged for **manual intervention** (the console, the report's
+`manualIntervention` metric and `qa-pipeline-report.md` name the file to stage). Stage it, then
+re-run `qa-pipeline-counts` on its own.
 
 Any discrepancy, or a study without a summary, makes the build **UNSTABLE**; so does QA failing to
 run (never FAILED: the ETL itself succeeded). The counts go in the build description, e.g.
-`QA: 3 finding(s) (2 in this run), 41 unverified, 5 without a summary`. The readable `qa-pipeline-report.md` and its CSVs are
+`QA: 3 finding(s) (2 in this run), 5 need manual intervention (no summary file)`. The readable `qa-pipeline-report.md` and its CSVs are
 in `downstream-artifacts/qa-pipeline-counts/` and under
 `s3://<DATA_ROOT bucket>/etl-runner/reports/migration-pipeline/<build-tag>/qa-pipeline-counts/`.
 

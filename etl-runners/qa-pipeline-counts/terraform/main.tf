@@ -5,11 +5,10 @@ provider "aws" {
 }
 
 # PERMANENT QA, the last stage of both pipelines. Compares every ready study's counts per consent
-# group (participant DB, and this run's job and final reports) with its dbGaP study summary, read
-# from {data_root}/{study}/qa/{study}_{version}_summary.json (or the same name, or a
-# {study}*study_summary.json, under {study}/rawData/), or fetched from the dbGaP SSTR API and cached
-# under {study}/qa/. Writes only those summaries. The runner's security group must allow HTTPS (443)
-# egress to www.ncbi.nlm.nih.gov, besides the participant DB and S3.
+# group (participant DB, and this run's job and final reports) with its dbGaP study summary, staged
+# by hand as {data_root}/{study}/rawData/{study}_{version}_summary.json (or a {study}*study_summary.json
+# there; summaries earlier runs cached under {study}/qa/ are read too). dbGaP's API is not asked: a
+# study with no summary file is flagged for manual intervention. Read-only.
 module "etl_runner" {
   source = "../../../terraform-modules/etl-runner"
 
@@ -44,18 +43,6 @@ module "etl_runner" {
     source_pipeline                 = var.pipeline
     study_filter                    = var.study_filter
     cache_concurrency               = var.cache_concurrency
-    fetch_missing_summaries         = var.fetch_missing_summaries
-    cache_summaries                 = var.cache_summaries
-    concurrency                     = var.concurrency
-    dbgap_base_url                  = var.dbgap_base_url
-    dbgap_max_attempts              = var.dbgap_max_attempts
-    dbgap_initial_backoff_seconds   = var.dbgap_initial_backoff_seconds
-    dbgap_max_backoff_seconds       = var.dbgap_max_backoff_seconds
-    dbgap_timeout_seconds           = var.dbgap_timeout_seconds
-    dbgap_give_up_after             = var.dbgap_give_up_after
-    dbgap_unreachable_pause_seconds = var.dbgap_unreachable_pause_seconds
-    dbgap_request_spacing_seconds   = var.dbgap_request_spacing_seconds
-    dbgap_deadline_seconds          = var.dbgap_deadline_seconds
   } : k => v if v != "" }
 
   tags = merge({

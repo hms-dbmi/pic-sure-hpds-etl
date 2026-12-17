@@ -5,6 +5,7 @@ import edu.harvard.hms.dbmi.avillach.hpds.etl.core.io.IoResolver;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.core.job.ExitCode;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.core.job.JobExecutor;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.core.job.JobResult;
+import edu.harvard.hms.dbmi.avillach.hpds.etl.model.ConsentGroups;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.support.AbstractIntegrationTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -166,6 +167,25 @@ class GenerateGlobalAllConceptsJobIT extends AbstractIntegrationTest {
         assertThat(result.getMetrics()).containsEntry("rowsPerStudy", Map.of("phs000904", 7L));
         assertThat(result.getOutputValidation().getIssues())
                 .anyMatch(i -> i.code().equals("EMPTY_CONSENT_ABBREVIATION") && i.message().contains("2 consent(s)"));
+    }
+
+    @Test
+    void a_public_study_is_its_own_consent_with_no_level_below_its_study_path() throws IOException {
+        managedInputs("ORCH,ORCHID,Yes");
+        consent(1, "ORCHID", ConsentGroups.PUBLIC_CONSENT_CODE, "");
+        participant(1, "P1", "ORCHID");
+        Path out = tmp.resolve("out.csv");
+
+        JobResult result = run(out);
+
+        // No EMPTY_CONSENT_ABBREVIATION warning: a public study has no consent groups to name.
+        assertThat(result.getExitCode()).isEqualTo(ExitCode.SUCCESS);
+        assertThat(lines(out)).containsExactlyInAnyOrder(
+                row(1, "µ_studies_consentsµ", "TRUE"),
+                row(1, "µ_consentsµ", "ORCHID"),
+                row(1, "µ_studies_consentsµORCHIDµ", "TRUE"),
+                row(1, "µ_source_subject_idµ", "P1"));
+        assertThat(result.getMetrics()).containsEntry("rowsPerStudy", Map.of("ORCHID", 2L));
     }
 
     /**

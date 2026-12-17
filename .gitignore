@@ -57,3 +57,4 @@ etl-runners/common/.terraform-bin/
 .env
 application-local.yml
 application-local.properties
+/.claude/skills/verify/SKILL.md

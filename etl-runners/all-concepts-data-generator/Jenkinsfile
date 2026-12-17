@@ -130,8 +130,10 @@ pipeline {
                         error("OUTPUT must be an s3:// URI, got '${params.OUTPUT}'. A local path resolves inside the " +
                               'runner container and every allConcepts file would be destroyed with the instance.')
                     }
-                    if (!(params.STUDY_ID.trim() ==~ /^phs\d{6}$/)) {
-                        error("STUDY_ID '${params.STUDY_ID}' must match phs###### (exactly 6 digits).")
+                    // A public study's id need not be phs######; the job checks that against its consents.
+                    if (!(params.STUDY_ID.trim() ==~ /^phs\d{6}$/ || params.STUDY_ID.trim() ==~ /^[A-Za-z0-9][A-Za-z0-9_-]*$/)) {
+                        error("STUDY_ID '${params.STUDY_ID}' must match phs###### (exactly 6 digits), or for a public " +
+                              'study letters, digits, _ and - only.')
                     }
 
                     def base = (params.RUN_ID?.trim())
