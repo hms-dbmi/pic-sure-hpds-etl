@@ -19,8 +19,12 @@
 # CONFLICT DO NOTHING, so it counts only NEW participants and is legitimately 0 when every
 # subject was already known.
 #
+# A public study's load (PUBLIC=true: public-populate-rds-participants) reports the same metrics, with
+# one consent group, 'public', and its subject ids as its samples, so the same checks hold.
+#
 # Usage: validate.sh <reports-dir> <run-id>
 # Environment (optional; the Jenkins job parameters of the same names):
+#   PUBLIC                    true for a public study: the report is public-populate-rds-participants
 #   EXPECTED_CONSENT_CODES    comma-separated CONSENT values this study must produce
 #   EXPECTED_MIN_PARTICIPANTS  floor on distinct participants
 #   GENOMIC                   true/false: the study's Data Type includes G (P/G); blank: unknown
@@ -38,12 +42,17 @@ if [[ -z "$REPORTS" || -z "$RUN_ID" ]]; then
   exit 64
 fi
 
-REPORT="$REPORTS/sstr-populate-rds-participants-$RUN_ID.json"
+if [[ "${PUBLIC:-false}" == "true" ]]; then
+  JOB=public-populate-rds-participants
+else
+  JOB=sstr-populate-rds-participants
+fi
+REPORT="$REPORTS/$JOB-$RUN_ID.json"
 EXPECTED_GROUPS="${EXPECTED_CONSENT_CODES:-}"
 EXPECTED_MIN="${EXPECTED_MIN_PARTICIPANTS:-}"
 
 echo "=========================================================="
-echo " sstr-populate-rds-participants validation (run $RUN_ID)"
+echo " $JOB validation (run $RUN_ID)"
 echo "=========================================================="
 
 "$HERE/../common/validate-report.sh" "$REPORT"

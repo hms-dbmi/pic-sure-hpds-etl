@@ -13,6 +13,7 @@ import edu.harvard.hms.dbmi.avillach.hpds.etl.core.validation.Severity;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.core.validation.ValidationIssue;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.core.validation.ValidationReport;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.jobs.allconcepts.AllConceptsFolders.ConsentFolder;
+import edu.harvard.hms.dbmi.avillach.hpds.etl.model.ConsentGroups;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.service.ManagedInputRow;
 import edu.harvard.hms.dbmi.avillach.hpds.etl.service.ManagedInputsService;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -270,9 +271,12 @@ public class GenerateAllConceptsManifestJob extends AbstractJob<GenerateAllConce
                 + folder.uri() + ", then re-run the merge.";
     }
 
-    /** {@code phs000001}, folder {@code c1} &rarr; {@code phs000001.c1}, the {studyId}.c{code} consent form. */
+    /**
+     * {@code phs000001}, folder {@code c1} &rarr; {@code phs000001.c1}, the {studyId}.c{code} consent form;
+     * a public study's one folder, {@code cpublic}, &rarr; the study id alone ({@link ConsentGroups#partition}).
+     */
     static String partition(String studyId, String consentDir) {
-        return studyId + "." + consentDir;
+        return ConsentGroups.partition(studyId, consentDir.substring(1));
     }
 
     static String toCsv(List<ManifestRow> rows) {

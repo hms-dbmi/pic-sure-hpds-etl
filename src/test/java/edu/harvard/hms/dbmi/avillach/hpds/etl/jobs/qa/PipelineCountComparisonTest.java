@@ -64,7 +64,7 @@ class PipelineCountComparisonTest {
     void consent_codes_are_matched_after_normalizing() {
         StudyResult r = PipelineCountComparison.compare(
                 input("v1", counts(PipelineCountComparison.DB_PARTICIPANTS, "1", 10L)),
-                SummaryOutcome.of(summary(new DbgapStudySummary.ConsentGroup("01", "HMB", 10L, 0L)), SummarySource.API));
+                SummaryOutcome.of(summary(new DbgapStudySummary.ConsentGroup("01", "HMB", 10L, 0L)), SummarySource.CACHE));
 
         assertThat(status(r, "1", PipelineCountComparison.DB_PARTICIPANTS)).isEqualTo(Status.MATCH);
         assertThat(r.verified()).isTrue();
@@ -74,13 +74,14 @@ class PipelineCountComparisonTest {
     void without_a_summary_every_counted_group_carries_the_study_finding() {
         StudyResult r = PipelineCountComparison.compare(
                 input("v1", counts(PipelineCountComparison.DB_PARTICIPANTS, "1", 10L, PipelineCountComparison.DB_SAMPLES, "1", 0L)),
-                SummaryOutcome.none(Status.UNVERIFIED, "dbGaP gave no usable answer"));
+                SummaryOutcome.none(Status.SUMMARY_MISSING, "no summary file"));
 
         assertThat(r.verified()).isFalse();
-        assertThat(r.discrepancies()).isZero();
+        // The study-level finding, once: not once per row.
+        assertThat(r.discrepancies()).isEqualTo(1);
         // The zero sample count is not a row: nothing to say about it without a summary.
         assertThat(r.rows()).extracting(Row::measure, Row::status)
-                .containsExactly(org.assertj.core.groups.Tuple.tuple(PipelineCountComparison.DB_PARTICIPANTS, Status.UNVERIFIED));
+                .containsExactly(org.assertj.core.groups.Tuple.tuple(PipelineCountComparison.DB_PARTICIPANTS, Status.SUMMARY_MISSING));
     }
 
     @Test

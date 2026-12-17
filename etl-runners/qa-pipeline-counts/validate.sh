@@ -9,9 +9,8 @@
 #   qa-pipeline-report.md               the same, to read
 #
 # Prints every discrepancy, so the console names what to look at. Discrepancies are warnings
-# (exit 10: the build goes UNSTABLE), among them a study with no summary file when fetching missing
-# summaries is off (SUMMARY_MISSING). So are studies dbGaP did not answer for when it is on, as long
-# as some study had a summary; none having one is then a failure.
+# (exit 10: the build goes UNSTABLE), among them a study with no summary file (SUMMARY_MISSING):
+# dbGaP's API is not asked, so each is listed under MANUAL INTERVENTION REQUIRED with what to stage.
 #
 # Usage: validate.sh <reports-dir> <run-id>
 # Exit:  0 clean | 10 clean but with warnings | 1 failed | 64 usage
@@ -56,15 +55,17 @@ note "pipeline $(jq -r '.metrics.pipeline // "none"' "$REPORT"): studies checked
      "($(metric studiesInRun) in this run), verified $(metric studiesVerified); counts compared" \
      "$(metric countsCompared), matching $(metric countsMatching)"
 note "discrepancies $(metric discrepancies): $(jq -r '(.metrics.discrepanciesByType // {}) | to_entries | map("\(.key) \(.value)") | join(", ") | if . == "" then "none" else . end' "$REPORT")"
-note "fetching missing summaries from dbGaP: $(jq -r '.metrics.fetchMissingSummaries // false' "$REPORT")"
-note "summaries: $(metric summariesFromCache) cached, $(metric summariesFromApi) fetched ($(metric summariesCached) newly cached;" \
-     "$(metric apiAttempts) dbGaP requests, $(metric apiRetries) retries)"
+note "summaries: $(metric summariesFromCache) read, $(metric summariesMissing) missing"
 note "run counts: $(jq -r '.metrics.runCounts // "none"' "$REPORT") -- sources: $(jq -r '(.metrics.runCountSources // []) | join(", ") | if . == "" then "none" else . end' "$REPORT")"
 
-UNVERIFIED=$(jq -r '(.metrics.unverifiedStudies // []) | join(", ")' "$REPORT")
-CACHE_FAILURES=$(jq -r '(.metrics.summaryCacheFailures // {}) | keys | join(", ")' "$REPORT")
-soft "every study had a summary${UNVERIFIED:+ (not: $UNVERIFIED -- a later run fetches them)}" test -z "$UNVERIFIED"
-soft "every fetched summary was cached${CACHE_FAILURES:+ (not: $CACHE_FAILURES)}" test -z "$CACHE_FAILURES"
+MANUAL=$(jq -r '(.metrics.manualIntervention // {}) | length' "$REPORT")
+if [[ "${MANUAL:-0}" -gt 0 ]]; then
+  echo ""
+  echo "  MANUAL INTERVENTION REQUIRED: $MANUAL study/studies have no usable dbGaP summary file (SUMMARY_MISSING):"
+  jq -r '.metrics.manualIntervention | to_entries[] | "         \(.key): \(.value)"' "$REPORT"
+  echo ""
+fi
+soft "every study had a summary file${MANUAL:+ ($MANUAL need manual intervention)}" test "${MANUAL:-0}" -eq 0
 
 for f in "$COUNTS" "$DISCREPANCIES" "$STUDIES" "$MARKDOWN"; do
   check "$(basename "$f") written" test -f "$f"

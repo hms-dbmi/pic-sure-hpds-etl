@@ -99,8 +99,8 @@ runs from `post`, after the backup; any other failure, or an abort, skips it. Th
 writes its final report first, for the run's counts, and again in `post` with the final result.
 `QA_PIPELINE_COUNTS_JOB` (blank skips it) names the job in both orchestrators. Both orchestrators
 run it with the same code (`runQaStage` in `etl-runners/common/orchestrator.groovy`), bounded at
-15 h, and add its counts to the build description, e.g. `QA: 3 finding(s) (2 in this run), 41
-unverified, 5 without a summary`.
+3 h, and add its counts to the build description, e.g. `QA: 3 finding(s) (2 in this run), 5 need
+manual intervention (no summary file)`.
 
 For **every study marked ready** in `MANAGED_INPUTS` -- the original file, so excluded studies and
 those the run did not process are checked too, as a regression test -- it compares each consent
@@ -126,34 +126,22 @@ Each final-report measure repeats a job report's count (`pipeline-report:loaded`
 report that differs from its job is caught; but when the report repeats a wrong job count exactly,
 its row is `SAME_AS_JOB` and the job's row is the one finding.
 
-**Summaries.** Read from `{DATA_ROOT}/{study}/qa/{study}_{version}_summary.json`, where QA caches the
-summaries it fetches (e.g. `.../phs000001/qa/phs000001_v1_summary.json`; the file holds the
-summary's `study` object; the API's whole response is read too), apart from the curated source
-data. Without it, the same name under `{study}/rawData/` (where summaries are staged, and where
-earlier runs cached them) is read, else a `{study}*study_summary.json` there (the one for the
-study's version). A file whose `accver` does not name the study's accession and version is
-unusable: one with no version could be for any. A study whose summary is not there (or unusable) depends on
-`FETCH_MISSING_SUMMARIES`, which the orchestrators set from their own `QA_FETCH_MISSING_SUMMARIES`
-(**unchecked by default in the permanent pipeline, checked in the migration pipeline**):
+**Summaries.** Staged by hand as `{DATA_ROOT}/{study}/rawData/{study}_{version}_summary.json`
+(e.g. `.../phs000001/rawData/phs000001_v1_summary.json`; the file holds the summary's `study`
+object, or the SSTR API's whole response), else a `{study}*study_summary.json` there (the one for
+the study's version). Summaries earlier runs fetched and cached under `{study}/qa/` (same name) are
+read too, first. A file whose `accver` does not name the study's accession and version is unusable:
+one with no version could be for any.
 
-- **off:** dbGaP is not asked. The study fails QA: `SUMMARY_MISSING`, a warning like any other finding.
-- **on:** the summary is asked of the dbGaP SSTR API, and each answer is written under `qa/` at once
-  (`CACHE_SUMMARIES`), so each study version is fetched once, ever. A new participant set always
-  comes with a new version, so a summary cached by version does not go stale. `DBGAP_BASE_URL` must
-  be `https` (the job quotes what it answers into the report).
-
-When fetching, dbGaP is volatile, so it is asked gently: one study at a time, 2 s apart (the
-gap doubling, up to 60 s, while it answers overloaded), 3 attempts per study (60 s then 120 s
-apart, `Retry-After` honoured), 2 minutes' pause after it cannot be connected to, no more lookups
-after 20 studies in a row get no answer, and none started after **6 hours**
-(`DBGAP_DEADLINE_SECONDS`). A study still without a summary is `UNVERIFIED` (a
-`DBGAP_UNAVAILABLE` warning): the build is UNSTABLE and a later run fetches it. An answer for
-another study version than requested, or naming none, is `VERSION_MISMATCH` and is not cached.
+**dbGaP's API is never asked.** A study whose summary file is missing or unusable fails QA
+(`SUMMARY_MISSING`) and is flagged for **manual intervention**: the issue message, the report's
+`manualIntervention` metric (study id to what to stage, and where), the
+`MANUAL INTERVENTION REQUIRED` block in the console, and a section of `qa-pipeline-report.md` all
+name the file to stage. Stage it, then re-run `qa-pipeline-counts` on its own.
 
 **Findings** (statuses; each is a WARNING per study and kind, and makes the build UNSTABLE):
 `COUNT_MISMATCH`, `MISSING` (dbGaP lists the group; the source has none of it), `NOT_IN_DBGAP`,
-`DBGAP_COUNT_MISSING`, `NO_VERSION`, `VERSION_NOT_FOUND`, `VERSION_MISMATCH`, `SUMMARY_MISSING`,
-`DBGAP_UNAVAILABLE`.
+`DBGAP_COUNT_MISSING`, `NO_VERSION`, `VERSION_MISMATCH`, `SUMMARY_MISSING` (manual intervention).
 Consent 0 (not consented) is compared like any other group: the SSTR load keeps it. It is
 `NOT_LOADED_BY_DESIGN`, not a finding, only where a source drops it by contract and counts none: a
 study the run loaded from its MULTI files (`load_source` multi; the DB, `participants-migration` and
@@ -161,9 +149,8 @@ study the run loaded from its MULTI files (`load_source` multi; the DB, `partici
 `split-allconcepts`, `pipeline-report:written`, `migration-report:split`), which count consented
 participants only. A study loaded from MULTI by an earlier run is not known to be, so its consent 0
 reads `MISSING`. `NOT_LOADED_BY_DESIGN`, `SAME_AS_JOB` and `MATCH` are not findings. The orchestrator also only marks itself UNSTABLE, never FAILED, when QA
-cannot run: the ETL already succeeded. Exit 4 only when fetching and no study has a summary at all
-(none cached, dbGaP answering for none); `RETRY_ON_INFRA` reruns it once. With fetching off, studies
-without a summary file each fail QA instead, and the run is not retried.
+cannot run: the ETL already succeeded. Exit 4 only when the DB or S3 fails; `RETRY_ON_INFRA` reruns
+it once. Studies without a summary file each fail QA instead, and the run is not retried.
 
 **Outputs** (archived on the QA build, copied to the orchestrator's
 `downstream-artifacts/qa-pipeline-counts/`, and uploaded beside the run's report under
@@ -171,18 +158,16 @@ without a summary file each fail QA instead, and the run is not retried.
 
 | File | What it is |
 |---|---|
-| `qa-pipeline-report.md` | to read: the result and totals, then, per study with discrepancies, a table of its consent groups (rows) by dbGaP's counts and every measure (columns), differing counts in bold with dbGaP's beside them; then version problems, studies not checked, and every study |
+| `qa-pipeline-report.md` | to read: the result and totals, then, per study with discrepancies, a table of its consent groups (rows) by dbGaP's counts and every measure (columns), differing counts in bold with dbGaP's beside them; then version problems, studies needing manual intervention (no summary file), and every study |
 | `qa_pipeline_counts.csv` | one row per study, consent group and measure: `study_id, version, in_run, consent_code, consent_short_name, measure, compared_to, dbgap_count, count, status, note` |
 | `qa_pipeline_discrepancies.csv` | its rows needing follow-up (every status but `MATCH`, `NOT_LOADED_BY_DESIGN` and `SAME_AS_JOB`) |
 | `qa_pipeline_studies.csv` | one row per study: `study_id, abv, version, in_run, summary_source, status, consent_groups, discrepancies, note` |
-| `qa-pipeline-counts-<run-id>.json` | the report: `fetchMissingSummaries`, `studiesChecked`, `studiesInRun`, `studiesVerified`, `countsCompared`, `countsMatching`, `discrepancies`, `discrepanciesInRun`, `discrepanciesByType`, `discrepanciesByMeasure`, `studiesWithDiscrepancies`, `unverifiedStudies`, `summariesMissing`, `summariesFromCache`, `summariesFromApi`, `summariesCached`, `summaryCacheFailures`, `unusableCachedSummaries`, `apiLookups`, `apiAttempts`, `apiRetries`, `runCounts`, `runCountSources` |
+| `qa-pipeline-counts-<run-id>.json` | the report: `studiesChecked`, `studiesInRun`, `studiesVerified`, `countsCompared`, `countsMatching`, `discrepancies`, `discrepanciesInRun`, `discrepanciesByType`, `discrepanciesByMeasure`, `studiesWithDiscrepancies`, `summariesMissing`, `summariesFromCache`, `unusableCachedSummaries`, `manualIntervention`, `runCounts`, `runCountSources` |
 
 **Run it on its own** (say, after a failed run is re-run, or to re-check every study): give
 `MANAGED_INPUTS` and `DATA_ROOT`, and optionally `RUN_COUNTS` (blank: every study DB vs dbGaP
-only). The participant DB must be up (`participant-db-start`). Its runner needs HTTPS egress to
-`www.ncbi.nlm.nih.gov` (see [network egress](#qa-consent-counts-network-egress)) and write access
-under `DATA_ROOT` (`{study}/qa/`) only when `FETCH_MISSING_SUMMARIES` is checked (it is unchecked
-by default), to fetch and cache summaries not yet there. Its reports can be copied only by the two
+only). The participant DB must be up (`participant-db-start`). Its runner needs only the
+participant DB and read access under `DATA_ROOT`: no internet egress. Its reports can be copied only by the two
 orchestrators (`copyArtifactPermission`), so run it from the `hpds-etl` folder beside them.
 
 ### `qa-consent-counts` (standalone)
@@ -681,8 +666,8 @@ the Jenkins host's security group must allow TCP 5432 from the runners' group
 
 #### QA consent counts: network egress
 
-`qa-consent-counts`, and `qa-pipeline-counts` for summaries not yet cached, call the dbGaP SSTR API
-from their runner, so **the runner security group
+`qa-consent-counts` calls the dbGaP SSTR API from its runner (`qa-pipeline-counts` does not), so
+**the runner security group
 (`sg-0932143f21f7c533b`) and the subnet's route must allow outbound HTTPS (TCP 443) to
 `www.ncbi.nlm.nih.gov`** (a public endpoint: it needs a NAT or other internet route; an S3 gateway endpoint does not reach it), besides the
 participant DB and S3. Without it every lookup times out, each study's rows are `UNVERIFIED`, and

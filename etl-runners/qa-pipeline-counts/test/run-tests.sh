@@ -80,12 +80,12 @@ python3 "$RUNNER/collect-run-counts.py" nightly "$A" "$TMP/x.csv" >/dev/null 2>&
 
 echo "validate.sh"
 HEADER="study_id,version,in_run,consent_code,consent_short_name,measure,compared_to,dbgap_count,count,status,note"
-qa_run() {   # <dir> <exitCode> <status> <warnings> <unverifiedJson> <countsRows> <discrepancyRows>
+qa_run() {   # <dir> <exitCode> <status> <warnings> <manualInterventionJson> <countsRows> <discrepancyRows>
   mkdir -p "$1"
   local issues='[]'
   [ "$4" -gt 0 ] && issues='[{"severity":"WARNING","code":"COUNT_MISMATCH","message":"phs000001.v4: 1 count(s): c2 db:participants 2 vs dbGaP 3"}]'
-  printf '{"jobName":"qa-pipeline-counts","jobType":"PERMANENT","runId":"r","exitCode":"%s","status":"%s","durationMillis":1,"inputValidation":{"issues":[],"counts":{"error":0,"warning":0,"info":0}},"outputValidation":{"issues":%s,"counts":{"error":0,"warning":%s,"info":0}},"metrics":{"pipeline":"permanent","studiesChecked":1,"studiesInRun":1,"studiesVerified":1,"countsCompared":2,"countsMatching":1,"discrepancies":%s,"discrepanciesByType":{},"unverifiedStudies":%s,"summariesFromCache":1,"summariesFromApi":0,"summariesCached":0,"summaryCacheFailures":{},"apiAttempts":0,"apiRetries":0,"runCounts":null,"runCountSources":[]},"errorMessage":%s}\n' \
-    "$2" "$3" "$issues" "$4" "$4" "$5" "$([ "$3" = SUCCESS ] && echo null || echo '"no summaries"')" > "$1/qa-pipeline-counts-r.json"
+  printf '{"jobName":"qa-pipeline-counts","jobType":"PERMANENT","runId":"r","exitCode":"%s","status":"%s","durationMillis":1,"inputValidation":{"issues":[],"counts":{"error":0,"warning":0,"info":0}},"outputValidation":{"issues":%s,"counts":{"error":0,"warning":%s,"info":0}},"metrics":{"pipeline":"permanent","studiesChecked":1,"studiesInRun":1,"studiesVerified":1,"countsCompared":2,"countsMatching":1,"discrepancies":%s,"discrepanciesByType":{},"summariesMissing":0,"summariesFromCache":1,"manualIntervention":%s,"runCounts":null,"runCountSources":[]},"errorMessage":%s}\n' \
+    "$2" "$3" "$issues" "$4" "$4" "$5" "$([ "$3" = SUCCESS ] && echo null || echo '"db down"')" > "$1/qa-pipeline-counts-r.json"
   printf '%s\n%b' "$HEADER" "$6" > "$1/qa_pipeline_counts.csv"
   printf '%s\n%b' "$HEADER" "$7" > "$1/qa_pipeline_discrepancies.csv"
   printf 'study_id\n' > "$1/qa_pipeline_studies.csv"
@@ -100,20 +100,23 @@ MATCH='phs000001,v4,true,1,G1,db:participants,subject_count,402,402,MATCH,\n'
 BYDESIGN='phs000001,v4,true,0,G0,split-allconcepts,subject_count,576,0,NOT_LOADED_BY_DESIGN,consent 0 (not consented): split-allconcepts counts consented participants only\n'
 SAMEASJOB='phs000001,v4,true,2,G2,migration-report:split,subject_count,3,2,SAME_AS_JOB,"same count as split-allconcepts, whose row is the finding"\n'
 MISMATCH='phs000001,v4,true,2,G2,db:participants,subject_count,3,2,COUNT_MISMATCH,"a note, with a comma"\n'
-qa_run "$TMP/ok" SUCCESS SUCCESS 0 '[]' "$MATCH$BYDESIGN" ''
+qa_run "$TMP/ok" SUCCESS SUCCESS 0 '{}' "$MATCH$BYDESIGN" ''
 expect_rc "every count matching passes (consent 0 not loaded is not a finding)" 0 "$TMP/ok"
-qa_run "$TMP/warn" SUCCESS_WITH_WARNINGS SUCCESS 1 '[]' "$MATCH$MISMATCH$SAMEASJOB" "$MISMATCH"
+qa_run "$TMP/warn" SUCCESS_WITH_WARNINGS SUCCESS 1 '{}' "$MATCH$MISMATCH$SAMEASJOB" "$MISMATCH"
 expect_rc "discrepancies are warnings" 10 "$TMP/warn"
 grep -q 'phs000001 v4 c2 G2, db:participants: 2 vs 3 COUNT_MISMATCH -- a note, with a comma' "$TMP/v.log" \
   && pass "lists each discrepancy" || { fail "discrepancy not listed"; cat "$TMP/v.log"; }
-UNVERIFIED='phs000002,v1,false,1,G1,db:participants,subject_count,,6,UNVERIFIED,no cached summary\n'
-qa_run "$TMP/partial" SUCCESS_WITH_WARNINGS SUCCESS 1 '["phs000002"]' "$MATCH$UNVERIFIED" "$UNVERIFIED"
-expect_rc "a study with no summary is a warning" 10 "$TMP/partial"
-grep -q 'not: phs000002 -- a later run fetches them' "$TMP/v.log" && pass "names the unverified study" \
-  || { fail "unverified study not named"; cat "$TMP/v.log"; }
-qa_run "$TMP/down" INFRASTRUCTURE_ERROR FAILED 0 '["phs000002"]' "$UNVERIFIED" "$UNVERIFIED"
-expect_rc "no study with a summary fails" 1 "$TMP/down"
-qa_run "$TMP/disagree" SUCCESS_WITH_WARNINGS SUCCESS 1 '[]' "$MATCH$MISMATCH" ''
+NOSUMMARY='phs000002,v1,false,1,G1,db:participants,subject_count,,6,SUMMARY_MISSING,MANUAL INTERVENTION NEEDED: no summary file\n'
+STAGE='{"phs000002":"stage the dbGaP study summary of phs000002.v1 at s3://b/root/phs000002/rawData/phs000002_v1_summary.json"}'
+qa_run "$TMP/partial" SUCCESS_WITH_WARNINGS SUCCESS 1 "$STAGE" "$MATCH$NOSUMMARY" "$NOSUMMARY"
+expect_rc "a study with no summary file is a warning" 10 "$TMP/partial"
+grep -q 'MANUAL INTERVENTION REQUIRED: 1 study' "$TMP/v.log" \
+  && grep -q 'phs000002: stage the dbGaP study summary of phs000002.v1 at s3://b/root/phs000002/rawData/' "$TMP/v.log" \
+  && pass "flags the study for manual intervention, with what to stage" \
+  || { fail "manual intervention not flagged"; cat "$TMP/v.log"; }
+qa_run "$TMP/down" INFRASTRUCTURE_ERROR FAILED 0 '{}' "$MATCH" ''
+expect_rc "an infrastructure error fails" 1 "$TMP/down"
+qa_run "$TMP/disagree" SUCCESS_WITH_WARNINGS SUCCESS 1 '{}' "$MATCH$MISMATCH" ''
 expect_rc "a discrepancy file missing a row needing follow-up fails" 1 "$TMP/disagree"
 mkdir -p "$TMP/none"
 expect_rc "a missing report fails" 1 "$TMP/none"
@@ -121,18 +124,15 @@ expect_rc "a missing report fails" 1 "$TMP/none"
 [ $? -eq 64 ] && pass "usage error exits 64" || fail "usage error did not exit 64"
 
 echo "preflight.sh"
-preflight_rc() {   # <label> <want> <managed inputs> <data root> [pipeline] [fetch missing summaries]
-  # A closed local port: the dbGaP probe fails at once (a soft warning) and no network is used.
+preflight_rc() {   # <label> <want> <managed inputs> <data root> [pipeline]
   TF_VAR_managed_inputs_uri="$3" TF_VAR_data_root_uri="$4" TF_VAR_pipeline="${5:-}" \
-    TF_VAR_fetch_missing_summaries="${6:-}" \
-    TF_VAR_dbgap_base_url=http://127.0.0.1:9/study "$RUNNER/preflight.sh" >"$TMP/p.log" 2>&1
+    "$RUNNER/preflight.sh" >"$TMP/p.log" 2>&1
   local rc=$?
   [ "$rc" -eq "$2" ] && pass "$1 (exit $rc)" || { fail "$1: exit $rc, want $2"; cat "$TMP/p.log"; }
 }
 printf 'x\n' > "$TMP/managed.csv"
-preflight_rc "managed inputs and an s3:// data root pass (dbGaP not asked: fetching is off by default)" 0 "$TMP/managed.csv" s3://b/root permanent
-preflight_rc "fetching missing summaries, dbGaP unreachable is a warning" 10 "$TMP/managed.csv" s3://b/root migration true
-preflight_rc "fetch missing summaries must be true or false" 1 "$TMP/managed.csv" s3://b/root permanent maybe
+preflight_rc "managed inputs and an s3:// data root pass (dbGaP is never asked)" 0 "$TMP/managed.csv" s3://b/root permanent
+preflight_rc "the migration pipeline passes too" 0 "$TMP/managed.csv" s3://b/root migration
 preflight_rc "no managed inputs fails" 1 "" s3://b/root
 preflight_rc "a missing managed inputs file fails" 1 "$TMP/absent.csv" s3://b/root
 preflight_rc "no data root fails" 1 "$TMP/managed.csv" ""

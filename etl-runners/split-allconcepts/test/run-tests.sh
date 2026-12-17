@@ -40,9 +40,9 @@ setup() {
 
 teardown() { rm -rf "$T"; }
 
-# A legacy allConcepts input of <bytes> for <study> under DATA_ROOT.
+# A legacy allConcepts input of <bytes> for <study> under DATA_ROOT (its file name has the id in lowercase).
 given_input() {
-    local f="$STUB_STATE/s3/data/root/$1/legacy/allConcepts/$1_allConcepts_new_search_with_data_analyzer.csv"
+    local f="$STUB_STATE/s3/data/root/$1/legacy/allConcepts/$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')_allConcepts_new_search_with_data_analyzer.csv"
     mkdir -p "$(dirname "$f")"; echo "x" > "$f"; echo "$2" > "$f.size"
 }
 studies() { printf '%s\n' "$@" > "$T/studies.tsv"; }   # lines: id<TAB>abv<TAB>mapping
@@ -121,13 +121,31 @@ plan_with_threshold_zero_puts_everything_in_the_pool() {
 
 plan_lists_missing_and_invalid_studies_without_failing() {
     given_input phs000001 10
-    studies $'phs000001\tA\ts3://m/1' $'phs000009\tGONE\ts3://m/9' $'phs12\tBAD\ts3://m/x'
+    studies $'phs000001\tA\ts3://m/1' $'phs000009\tGONE\ts3://m/9' $'phs.12\tBAD\ts3://m/x'
     run_plan
     expect_rc 0
     expect_eq "$(planned_rows | cut -f2)" "phs000001"
     expect_file_has "$T/plan/missing.tsv" $'phs000009\tGONE\ts3://data/root/phs000009/legacy/allConcepts/phs000009_allConcepts_new_search_with_data_analyzer.csv\tlegacy allConcepts input not found'
-    expect_file_has "$T/plan/missing.tsv" $'phs12\tBAD\t\tstudy id is not phs###### (6 digits)'
+    expect_file_has "$T/plan/missing.tsv" $'phs.12\tBAD\t\tstudy id is not phs###### or a public study\'s id (letters, digits, _ and -)'
     expect_out "phs000009: legacy allConcepts input not found"
+}
+
+plan_looks_for_the_input_under_the_lowercased_study_id() {
+    given_input open_access-1000Genomes 10
+    studies $'open_access-1000Genomes\t1000Genomes\ts3://m/g'
+    run_plan
+    expect_rc 0
+    expect_eq "$(planned_rows | cut -f2)" "open_access-1000Genomes"
+    expect_eq "$(planned_rows | cut -f5)" \
+        "s3://data/root/open_access-1000Genomes/legacy/allConcepts/open_access-1000genomes_allConcepts_new_search_with_data_analyzer.csv"
+}
+
+plan_accepts_a_public_study_id() {
+    given_input ORCHID_1 10
+    studies $'ORCHID_1\tORCHID\ts3://m/o'
+    run_plan
+    expect_rc 0
+    expect_eq "$(planned_rows | cut -f2)" "ORCHID_1"
 }
 
 plan_fails_when_an_input_cannot_be_checked() {

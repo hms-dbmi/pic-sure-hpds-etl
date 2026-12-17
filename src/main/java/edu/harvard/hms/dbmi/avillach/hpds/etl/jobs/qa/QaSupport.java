@@ -32,11 +32,14 @@ final class QaSupport {
     private QaSupport() {
     }
 
-    /** Ready studies (each once), restricted to {@code filter} when it is not empty. */
+    /**
+     * Ready studies (each once), restricted to {@code filter} when it is not empty. Public studies
+     * (Study Type {@code public}) are never checked: dbGaP has no summary of them.
+     */
     static List<ManagedInputRow> select(List<ManagedInputRow> rows, Set<String> filter) {
         Map<String, ManagedInputRow> byId = new LinkedHashMap<>();
         for (ManagedInputRow row : rows) {
-            if (row.isReady() && (filter.isEmpty() || filter.contains(row.studyId()))) {
+            if (row.isReady() && !row.isPublic() && (filter.isEmpty() || filter.contains(row.studyId()))) {
                 byId.putIfAbsent(row.studyId(), row);
             }
         }

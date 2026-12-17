@@ -519,4 +519,9 @@ class GenerateAllConceptsManifestJobTest {
         assertThat(GenerateAllConceptsManifestJob.partition("phs000001", "c1")).isEqualTo("phs000001.c1");
         assertThat(GenerateAllConceptsManifestJob.partition("phs000001", "c12")).isEqualTo("phs000001.c12");
     }
+
+    @Test
+    void a_public_studys_partition_is_its_study_id() {
+        assertThat(GenerateAllConceptsManifestJob.partition("ORCHID", "cpublic")).isEqualTo("ORCHID");
+    }
 }

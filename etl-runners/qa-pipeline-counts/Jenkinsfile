@@ -10,28 +10,21 @@
 //   - RUN_COUNTS, the studies the run processed: every per-consent count its job reports and final
 //     report give (etl-runners/qa-pipeline-counts/collect-run-counts.py), vs subject_count.
 //
-// Summaries: read from {DATA_ROOT}/{study}/qa/{study}_{version}_summary.json, where fetched ones are
-// cached, else from the same name or a {study}*study_summary.json (the one for the study's version)
-// under {study}/rawData/, where they are staged. A file whose accver does not name the study's
-// accession and version is unusable. A study with no
-// usable summary file depends on FETCH_MISSING_SUMMARIES:
-//   false (the default; the permanent pipeline): dbGaP is not asked, and the study fails QA
-//     (SUMMARY_MISSING, a warning like any other finding);
-//   true (the migration pipeline): it is asked of dbGaP's SSTR API (GET {DBGAP_BASE_URL}/{phs}.{v}/summary)
-//     -- one at a time, at least DBGAP_REQUEST_SPACING_SECONDS apart (widening while dbGaP answers
-//     overloaded), retried gently, and none started after DBGAP_DEADLINE_SECONDS (default 6 hours) --
-//     and each answer is cached under qa/ at once (CACHE_SUMMARIES), so dbGaP is asked for a study version
-//     once. A study still without a summary is UNVERIFIED (a warning: a later run fetches it).
+// Summaries: staged by hand as {DATA_ROOT}/{study}/rawData/{study}_{version}_summary.json or a
+// {study}*study_summary.json (the one for the study's version) beside it; summaries earlier runs
+// cached under {study}/qa/ are read too. A file whose accver does not name the study's accession and
+// version is unusable. dbGaP's API is never asked: a study with no usable summary file fails QA
+// (SUMMARY_MISSING) and is flagged for MANUAL INTERVENTION -- the console, the report's
+// manualIntervention metric and qa-pipeline-report.md say what to stage, and where.
 //
 // Findings (each a WARNING; the build is UNSTABLE): COUNT_MISMATCH, MISSING (dbGaP lists the group,
-// the source has none of it), NOT_IN_DBGAP, DBGAP_COUNT_MISSING, NO_VERSION, VERSION_NOT_FOUND,
-// VERSION_MISMATCH, SUMMARY_MISSING, DBGAP_UNAVAILABLE (UNVERIFIED). Consent 0 is compared like any
+// the source has none of it), NOT_IN_DBGAP, DBGAP_COUNT_MISSING, NO_VERSION, VERSION_MISMATCH,
+// SUMMARY_MISSING (manual intervention). Consent 0 is compared like any
 // group, except where it is dropped by design (NOT_LOADED_BY_DESIGN): a study loaded from its MULTI
 // files, and the generator and split, which count consented participants only. A final report's
 // count repeating the job report it comes from is SAME_AS_JOB, not a second finding.
 //
-// Network: the runner's security group must allow HTTPS (443) egress to www.ncbi.nlm.nih.gov,
-// besides the participant DB and S3 (read and write under DATA_ROOT, for the summary cache).
+// Network: the participant DB and S3 (read under DATA_ROOT). No internet egress.
 //
 // Outputs (in the archived reports)
 //   qa-pipeline-report.md             the findings, to read
@@ -41,12 +34,12 @@
 //   qa_pipeline_studies.csv           one row per study
 //   qa-pipeline-counts-<runId>.json   report: studiesChecked, studiesInRun, studiesVerified,
 //     countsCompared, countsMatching, discrepancies(InRun/ByType/ByMeasure), studiesWithDiscrepancies,
-//     unverifiedStudies, summariesMissing, summariesFromCache, summariesFromApi, summariesCached, apiAttempts, ...
+//     summariesMissing, summariesFromCache, unusableCachedSummaries, manualIntervention, ...
 //
 // Exit codes (see ExitCode.java)
 //   0 success (discrepancies make the build UNSTABLE) | 1 unknown | 2 validation (bad parameter) |
-//   3 data (malformed RUN_COUNTS) | 4 infrastructure (no study has a summary, or the DB unavailable;
-//   retried once when RETRY_ON_INFRA) | 5 config | 124 monitor timeout (not retried)
+//   3 data (malformed RUN_COUNTS) | 4 infrastructure (the DB or S3 unavailable; retried once when
+//   RETRY_ON_INFRA) | 5 config | 124 monitor timeout (not retried)
 //
 // Runner image
 //   This build compiles the JAR and builds, saves and uploads its own runner image, unless
@@ -68,15 +61,15 @@ pipeline {
         copyArtifactPermission('hpds-etl-pipeline,new-hpds-etl-participant-migration-pipeline')
         buildDiscarder(logRotator(numToKeepStr: '50', artifactNumToKeepStr: '50'))
         disableConcurrentBuilds()
-        // Two attempts of up to JOB_TIMEOUT_SECONDS (default 7 h) each (RETRY_ON_INFRA), plus provisioning.
-        timeout(time: 15, unit: 'HOURS')
+        // Two attempts of up to JOB_TIMEOUT_SECONDS (default 1 h) each (RETRY_ON_INFRA), plus provisioning.
+        timeout(time: 3, unit: 'HOURS')
     }
 
     parameters {
         string(name: 'MANAGED_INPUTS', defaultValue: '',
                description: 'REQUIRED. --managed-inputs: CSV whose studies marked ready are checked, by Study Identifier and Version (s3://). The pipelines pass their original MANAGED_INPUTS: every ready study, excluded ones included.')
         string(name: 'DATA_ROOT', defaultValue: 's3://bdc-etl-data-d0d6191/avillach-73-bdcatalyst-etl/BAM_testing',
-               description: 'REQUIRED. --data-root: root of the per-study folders. Summaries are read from {DATA_ROOT}/{study}/qa/ (where fetched ones are cached) and {study}/rawData/ (where they are staged), as {study}_{version}_summary.json.')
+               description: 'REQUIRED. --data-root: root of the per-study folders. Summaries are read from {study}/rawData/ (where they are staged by hand) and {study}/qa/ (where earlier runs cached them), as {study}_{version}_summary.json.')
         string(name: 'RUN_COUNTS', defaultValue: '',
                description: '--run-counts: this run\'s counts per consent group, a CSV study_id,consent_code,source,participants[,kind][,load_source] (s3://), one row per study, consent code and source, as collect-run-counts.py writes it. Blank compares every study DB vs dbGaP only.')
         choice(name: 'PIPELINE', choices: ['', 'permanent', 'migration'],
@@ -85,42 +78,18 @@ pipeline {
                description: '--study-filter: comma-separated study ids to check. Blank checks every ready study.')
         string(name: 'CACHE_CONCURRENCY', defaultValue: '8',
                description: '--cache-concurrency: cached summaries read from S3 at once, 1-64.')
-        booleanParam(name: 'FETCH_MISSING_SUMMARIES', defaultValue: false,
-               description: '--fetch-missing-summaries: checked, a study with no summary file under DATA_ROOT has it fetched from dbGaP\'s API (the DBGAP_* settings below) and cached. Unchecked, dbGaP is not asked and each such study fails QA (SUMMARY_MISSING). The permanent pipeline passes false, the migration pipeline true.')
-        booleanParam(name: 'CACHE_SUMMARIES', defaultValue: true,
-               description: '--cache-summaries: store each summary fetched from dbGaP under DATA_ROOT, so it is never asked for again.')
-        string(name: 'CONCURRENCY', defaultValue: '1',
-               description: '--concurrency: studies looked up in dbGaP at once, 1-16. Keep it at 1: dbGaP\'s gateway answers 502 when sent several at once.')
-        string(name: 'DBGAP_REQUEST_SPACING_SECONDS', defaultValue: '2',
-               description: '--dbgap-request-spacing-seconds: least gap between dbGaP requests, 0-600 (0: none). Doubles, up to 60 s, while dbGaP answers overloaded.')
-        string(name: 'DBGAP_BASE_URL', defaultValue: 'https://www.ncbi.nlm.nih.gov/gap/sstr/api/v1/study',
-               description: '--dbgap-base-url: the dbGaP SSTR study endpoint, an https URL; {phs}.{v}/summary is appended.')
-        string(name: 'DBGAP_MAX_ATTEMPTS', defaultValue: '3',
-               description: '--dbgap-max-attempts: requests per study, retries included, 1-20.')
-        string(name: 'DBGAP_INITIAL_BACKOFF_SECONDS', defaultValue: '60',
-               description: '--dbgap-initial-backoff-seconds: wait after the first failed request, doubling per retry, 0-600.')
-        string(name: 'DBGAP_MAX_BACKOFF_SECONDS', defaultValue: '120',
-               description: '--dbgap-max-backoff-seconds: longest wait between retries, 1-3600 (a Retry-After header is honoured instead, up to 5 minutes).')
-        string(name: 'DBGAP_TIMEOUT_SECONDS', defaultValue: '60',
-               description: '--dbgap-timeout-seconds: per-request timeout, 1-600.')
-        string(name: 'DBGAP_GIVE_UP_AFTER', defaultValue: '20',
-               description: '--dbgap-give-up-after: stop asking dbGaP once this many studies in a row got no usable answer (1-1000); the rest are UNVERIFIED.')
-        string(name: 'DBGAP_UNREACHABLE_PAUSE_SECONDS', defaultValue: '120',
-               description: '--dbgap-unreachable-pause-seconds: after a study fails because dbGaP could not be connected to, no new lookup starts for this long, 0-3600.')
-        string(name: 'DBGAP_DEADLINE_SECONDS', defaultValue: '21600',
-               description: '--dbgap-deadline-seconds: no dbGaP lookup starts after this many seconds (1-86400). Bounds how long the end of a pipeline waits on dbGaP; what is not fetched by then is UNVERIFIED and fetched by a later run.')
         string(name: 'RUN_ID', defaultValue: '',
                description: 'Correlation id. Blank derives one from BUILD_NUMBER.')
         string(name: 'INSTANCE_TYPE', defaultValue: 't3.medium',
                description: 'Runner instance type.')
-        string(name: 'JOB_TIMEOUT_SECONDS', defaultValue: '25200',
-               description: 'How long to wait for the runner before giving up (monitor exits 124). Keep it above DBGAP_DEADLINE_SECONDS plus a study\'s retries.')
+        string(name: 'JOB_TIMEOUT_SECONDS', defaultValue: '3600',
+               description: 'How long to wait for the runner before giving up (monitor exits 124).')
         string(name: 'PREBUILT_IMAGE_TAR', defaultValue: '',
                description: 'Runner image tarball already under s3://<stack bucket>/etl-runner/container/, e.g. one a pipeline run uploaded. Skips Build JAR and Package runner image, and the tarball is not deleted afterwards. Blank builds and uploads a fresh image.')
         booleanParam(name: 'SKIP_TESTS', defaultValue: false,
                description: 'Skip the JAR test suites.')
         booleanParam(name: 'RETRY_ON_INFRA', defaultValue: true,
-               description: 'Retry once on exit 4 (INFRASTRUCTURE_ERROR), e.g. no study having a summary.')
+               description: 'Retry once on exit 4 (INFRASTRUCTURE_ERROR), e.g. the DB or S3 unavailable.')
         choice(name: 'ENV', choices: ['development'],
                description: 'Target environment. Selects etl-runners/environments/<ENV>.tfvars.')
     }
@@ -137,18 +106,6 @@ pipeline {
         TF_VAR_pipeline                      = "${params.PIPELINE ?: ''}"
         TF_VAR_study_filter                  = "${params.STUDY_FILTER.trim()}"
         TF_VAR_cache_concurrency             = "${params.CACHE_CONCURRENCY.trim()}"
-        TF_VAR_fetch_missing_summaries       = "${params.FETCH_MISSING_SUMMARIES}"
-        TF_VAR_cache_summaries               = "${params.CACHE_SUMMARIES}"
-        TF_VAR_concurrency                   = "${params.CONCURRENCY.trim()}"
-        TF_VAR_dbgap_base_url                = "${params.DBGAP_BASE_URL.trim()}"
-        TF_VAR_dbgap_max_attempts            = "${params.DBGAP_MAX_ATTEMPTS.trim()}"
-        TF_VAR_dbgap_initial_backoff_seconds = "${params.DBGAP_INITIAL_BACKOFF_SECONDS.trim()}"
-        TF_VAR_dbgap_max_backoff_seconds     = "${params.DBGAP_MAX_BACKOFF_SECONDS.trim()}"
-        TF_VAR_dbgap_timeout_seconds         = "${params.DBGAP_TIMEOUT_SECONDS.trim()}"
-        TF_VAR_dbgap_give_up_after           = "${params.DBGAP_GIVE_UP_AFTER.trim()}"
-        TF_VAR_dbgap_unreachable_pause_seconds = "${params.DBGAP_UNREACHABLE_PAUSE_SECONDS.trim()}"
-        TF_VAR_dbgap_request_spacing_seconds = "${params.DBGAP_REQUEST_SPACING_SECONDS.trim()}"
-        TF_VAR_dbgap_deadline_seconds        = "${params.DBGAP_DEADLINE_SECONDS.trim()}"
         TF_VAR_instance_type                 = "${params.INSTANCE_TYPE.trim()}"
 
         PIPELINE_TIMEOUT = "${params.JOB_TIMEOUT_SECONDS.trim()}"
@@ -300,7 +257,7 @@ pipeline {
                             1  : 'UNKNOWN (unclassified failure)',
                             2  : 'VALIDATION_FAILED (an invalid parameter or a missing RUN_COUNTS; see the report)',
                             3  : 'DATA_ERROR (RUN_COUNTS is malformed)',
-                            4  : 'INFRASTRUCTURE_ERROR (no study has a summary: none cached, and dbGaP gave no usable answer after the retries; or the DB/S3 failed. The report files are still written)',
+                            4  : 'INFRASTRUCTURE_ERROR (the DB or S3 failed)',
                             5  : 'CONFIG_ERROR (missing or invalid parameter/credential, or no managed inputs)',
                             124: 'TIMEOUT (runner did not finish in time)',
                         ].get(rc, "unmapped code ${rc}")
@@ -337,7 +294,7 @@ pipeline {
                         error("Job failed: ${env.FAILURE_MEANING}. The report checks above show what it recorded.")
                     }
                     if (rc == 10) {
-                        unstable('Validation passed with warnings: count discrepancies, or studies with no summary (UNVERIFIED); see the checks above and qa-pipeline-report.md')
+                        unstable('Validation passed with warnings: count discrepancies, or studies needing MANUAL INTERVENTION (no summary file: SUMMARY_MISSING); see the checks above and qa-pipeline-report.md')
                     } else if (rc != 0) {
                         env.FAILURE_REASON = "report validation failed (rc=${rc})"
                         error("Report validation failed (rc=${rc}): the job exited 0 but its output does not hold up")
@@ -385,8 +342,8 @@ pipeline {
             echo "qa-pipeline-counts FAILED: ${currentBuild.description}. Reports are archived on this build."
         }
         unstable {
-            echo 'qa-pipeline-counts completed WITH WARNINGS: consent counts disagree with dbGaP, or some studies have ' +
-                 'no summary. qa-pipeline-report.md (archived) lists each one.'
+            echo 'qa-pipeline-counts completed WITH WARNINGS: consent counts disagree with dbGaP, or some studies need ' +
+                 'manual intervention (no summary file to compare with). qa-pipeline-report.md (archived) lists each one.'
         }
         success {
             echo "qa-pipeline-counts: every consent count matches (run ${env.EFFECTIVE_RUN_ID})."
